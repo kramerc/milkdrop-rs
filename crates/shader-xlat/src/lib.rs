@@ -400,16 +400,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn matrix_scalar_arithmetic() {
-        // ORB - Planetary Alignment: `rot = rot - rad*0.01;` on a float2x2.
-        let src = "shader_body\n{\n\
-            float2x2 rot = { cos(q9), sin(q9), -sin(q9), cos(q9) };\n\
-            rot = rot - rad*0.01;\n\
-            rot = 1 - rot;\n\
-            rot = rot + 2;\n\
-            float3x2 m = 0.5 / float3x2(1,2,3,4,5,6);\n\
-            ret = float3(mul(uv - 0.5, rot), m[2].y);\n}";
+    /// Translates a warp shader and validates the WGSL with naga.
+    fn translate_valid(src: &str) -> Translated {
         let t = translate(ShaderKind::Warp, src).unwrap_or_else(|e| panic!("{e}"));
         let module = naga::front::wgsl::parse_str(&t.wgsl)
             .unwrap_or_else(|e| panic!("{}\n{}", e.emit_to_string(&t.wgsl), t.wgsl));
@@ -419,5 +411,35 @@ mod tests {
         )
         .validate(&module)
         .unwrap_or_else(|e| panic!("{e:?}\n{}", t.wgsl));
+        t
+    }
+
+    #[test]
+    fn matrix_scalar_arithmetic() {
+        // ORB - Planetary Alignment: `rot = rot - rad*0.01;` on a float2x2.
+        translate_valid(
+            "shader_body\n{\n\
+            float2x2 rot = { cos(q9), sin(q9), -sin(q9), cos(q9) };\n\
+            rot = rot - rad*0.01;\n\
+            rot = 1 - rot;\n\
+            rot = rot + 2;\n\
+            float3x2 m = 0.5 / float3x2(1,2,3,4,5,6);\n\
+            ret = float3(mul(uv - 0.5, rot), m[2].y);\n}",
+        );
+    }
+
+    #[test]
+    fn modf_out_param() {
+        // The mandelbox presets' `PutDist`; also a vector and a swizzle target.
+        let t = translate_valid(
+            "float2 PutDist(float x) {float fg, fb; fg = modf((1-x)*255.0,fb);\n\
+            return (float2(fg,fb/255.0));}\n\
+            shader_body\n{\n\
+            float3 w; float3 f = modf(ret * 3.7, w);\n\
+            float4 v = 0; float2 g = modf(uv * 9, v.zx);\n\
+            float3 tmp; ret = lerp(ret, tmp = f * 2, 0.5) + tmp;\n\
+            ret = f + w * 0.1 + float3(PutDist(rad), g.x + v.z);\n}",
+        );
+        assert!(t.wgsl.contains(".whole") && t.wgsl.contains(".fract"));
     }
 }
