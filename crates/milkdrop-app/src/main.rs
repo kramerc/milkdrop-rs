@@ -1065,9 +1065,13 @@ impl App {
                 self.presets.len() - 1
             }
         };
-        self.history.truncate(self.hist_pos + 1);
-        self.history.push(idx);
-        self.hist_pos = self.history.len() - 1;
+        // Picking the running preset reloads it, as in the original, without adding it to the
+        // history again.
+        if self.history.get(self.hist_pos) != Some(&idx) {
+            self.history.truncate(self.hist_pos + 1);
+            self.history.push(idx);
+            self.hist_pos = self.history.len() - 1;
+        }
         self.load_index(idx, blend);
     }
 
