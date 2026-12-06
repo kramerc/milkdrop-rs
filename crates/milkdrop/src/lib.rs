@@ -295,6 +295,11 @@ impl Engine {
         &self.settings
     }
 
+    /// Smoothed frames per second.
+    pub fn fps(&self) -> f32 {
+        self.fps
+    }
+
     pub fn preset_name(&self) -> Option<&str> {
         self.cur.as_ref().map(|l| l.rt.preset.name.as_str())
     }

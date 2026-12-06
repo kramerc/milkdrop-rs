@@ -4,6 +4,9 @@
 //! otherwise the default input), renders presets from a directory with the `milkdrop` engine,
 //! and switches presets on a timer or by keyboard.
 
+mod media;
+mod overlay;
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,6 +17,8 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
+
+use overlay::{Corner, Overlay};
 use winit::window::{Fullscreen, Window, WindowId};
 
 const USAGE: &str = "\
@@ -29,9 +34,12 @@ options:
   -h, --help         show this help
 
 keys:
+  F1                 show/hide help (lists all keys)
   n / space          next preset (blend)        p / backspace   previous preset
   h                  hard cut to next preset    r               toggle shuffle
-  l                  lock / unlock current preset
+  l / scroll lock    lock / unlock current preset
+  F2 / F3 / F4 / F5  song title / song time / preset name / fps
+  z x c v b          media: previous, play, pause, stop, next (Windows)
   f / alt+enter      toggle fullscreen          esc / q         quit
 ";
 
@@ -218,6 +226,98 @@ fn start_audio(ring: Ring, use_input: bool) -> Option<cpal::Stream> {
     }
 }
 
+/// Which overlays are shown (persisted between runs, like milk2.ini's `bShow*`).
+#[derive(Clone, Copy, Debug, Default)]
+struct UiFlags {
+    help: bool,
+    song_title: bool,
+    /// 0 = off, 1 = position, 2 = position / length (F3 cycles, as in MilkDrop).
+    song_time: u8,
+    preset_name: bool,
+    fps: bool,
+}
+
+fn config_file() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    base.map(|b| b.join("milkdrop-rs").join("ui.ini"))
+}
+
+impl UiFlags {
+    fn load() -> Self {
+        let mut f = UiFlags::default();
+        let Some(text) = config_file().and_then(|p| std::fs::read_to_string(p).ok()) else {
+            return f;
+        };
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let v: u8 = v.trim().parse().unwrap_or(0);
+            match k.trim() {
+                "bShowSongTitle" => f.song_title = v != 0,
+                "nShowSongTime" => f.song_time = v.min(2),
+                "bShowPresetInfo" => f.preset_name = v != 0,
+                "bShowFPS" => f.fps = v != 0,
+                _ => {}
+            }
+        }
+        f
+    }
+
+    fn save(&self) {
+        let Some(path) = config_file() else { return };
+        let text = format!(
+            "bShowSongTitle={}\nnShowSongTime={}\nbShowPresetInfo={}\nbShowFPS={}\n",
+            u8::from(self.song_title),
+            self.song_time,
+            u8::from(self.preset_name),
+            u8::from(self.fps)
+        );
+        let ok = path
+            .parent()
+            .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+            && std::fs::write(&path, text).is_ok();
+        if !ok {
+            log::debug!("could not save {}", path.display());
+        }
+    }
+}
+
+/// Help screen lines: (key column, description). Indented keys start with two spaces;
+/// an empty key and description is a blank line, a key alone is a heading.
+const HELP: &[(&str, &str)] = &[
+    ("ESC", "exit help/fullscreen, quit"),
+    ("ALT+ENTER / F", "toggle fullscreen"),
+    ("", ""),
+    ("PRESET BROWSING:", ""),
+    ("  SPACE / N", "soft cut to next preset"),
+    ("  H", "hard cut to next preset"),
+    ("  BACKSPACE / P", "go back to previous preset"),
+    ("  SCROLL LOCK / L", "[un]lock current preset"),
+    ("  R", "toggle random/sequential preset order"),
+    ("", ""),
+    ("INFO DISPLAY KEYS:", ""),
+    ("  F1  help", "F4  preset name"),
+    ("  F2  song", "F5  frames per sec"),
+    ("  F3  time", ""),
+    ("", ""),
+    ("PLAYBACK:", ""),
+    ("  Z,X,C,V,B", "prev, play, pause, stop, next"),
+];
+
+const HELP_SIZE: f32 = 14.0;
+const DECORATIVE_SIZE: f32 = 22.0;
+const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+const NOTICE_SECS: f32 = 2.5;
+
 struct Gfx {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -225,6 +325,7 @@ struct Gfx {
     device: wgpu::Device,
     queue: wgpu::Queue,
     engine: milkdrop::Engine,
+    overlay: Overlay,
 }
 
 struct App {
@@ -235,6 +336,9 @@ struct App {
     shuffle: bool,
     locked: bool,
     alt: bool,
+    ui: UiFlags,
+    notices: Vec<(String, Instant)>,
+    media: media::Media,
     gfx: Option<Gfx>,
     ring: Ring,
     _stream: Option<cpal::Stream>,
@@ -260,8 +364,8 @@ impl App {
         match milkdrop::Preset::load(path) {
             Ok(p) => {
                 log::info!("preset: {}", path.display());
-                gfx.window.set_title(&format!("MilkDrop - {}", p.name));
                 gfx.engine.load_preset(p, path.parent(), blend);
+                self.update_title();
                 true
             }
             Err(e) => {
@@ -306,6 +410,24 @@ impl App {
             let idx = self.history[self.hist_pos];
             self.load_index(idx, blend);
         }
+    }
+
+    fn toggle_lock(&mut self) {
+        self.locked = !self.locked;
+        self.notify(if self.locked {
+            "preset locked"
+        } else {
+            "preset unlocked"
+        });
+        self.update_title();
+    }
+
+    /// "MilkDrop - <preset>", with " [locked]" while the preset is locked.
+    fn update_title(&self) {
+        let Some(g) = &self.gfx else { return };
+        let name = g.engine.preset_name().unwrap_or_default();
+        let lock = if self.locked { " [locked]" } else { "" };
+        g.window.set_title(&format!("MilkDrop - {name}{lock}"));
     }
 
     fn blend_time(&self) -> f32 {
@@ -381,6 +503,8 @@ impl App {
             .texture_dirs
             .extend(tex_guess.into_iter().filter(|d| d.is_dir()));
 
+        let mut overlay = Overlay::new(&device, config.format);
+        overlay.scale = window.scale_factor() as f32;
         let engine = milkdrop::Engine::new(
             device.clone(),
             queue.clone(),
@@ -396,6 +520,7 @@ impl App {
             device,
             queue,
             engine,
+            overlay,
         });
         self.last_frame = Instant::now();
         self.next(0.0);
@@ -434,12 +559,96 @@ impl App {
         };
         let view = frame.texture.create_view(&Default::default());
         let req = gfx.engine.render(&self.left, &self.right, dt, &view);
+        Self::draw_overlays(gfx, &self.ui, &mut self.notices, &self.media);
+        gfx.overlay.render(
+            &gfx.device,
+            &gfx.queue,
+            &view,
+            gfx.config.width,
+            gfx.config.height,
+        );
         gfx.window.pre_present_notify();
         gfx.queue.present(frame);
         if let Some(milkdrop::Request::NextPreset { blend }) = req
             && !self.locked
         {
             self.next(blend);
+        }
+    }
+
+    /// Queue this frame's text, as MilkDrop's `MyRenderUI` lays it out.
+    fn draw_overlays(
+        gfx: &mut Gfx,
+        ui: &UiFlags,
+        notices: &mut Vec<(String, Instant)>,
+        media: &media::Media,
+    ) {
+        let o = &mut gfx.overlay;
+        // upper right: preset name, fps, then notifications
+        if ui.preset_name
+            && let Some(name) = gfx.engine.preset_name()
+        {
+            o.text(Corner::UpperRight, DECORATIVE_SIZE, WHITE, name);
+        }
+        if ui.fps {
+            o.text(
+                Corner::UpperRight,
+                DECORATIVE_SIZE,
+                WHITE,
+                &format!("fps: {:4.2}", gfx.engine.fps()),
+            );
+        }
+        notices.retain(|(_, t)| t.elapsed().as_secs_f32() < NOTICE_SECS);
+        for (msg, t) in notices.iter() {
+            let left = NOTICE_SECS - t.elapsed().as_secs_f32();
+            let a = left.clamp(0.0, 0.5) * 2.0;
+            o.text(Corner::UpperRight, DECORATIVE_SIZE, [1.0, 1.0, 1.0, a], msg);
+        }
+        // lower left: song time above song title
+        if ui.song_time > 0 || ui.song_title {
+            let np = media.now_playing();
+            if ui.song_time > 0
+                && let Some(np) = &np
+                && let Some(pos) = np.position
+            {
+                let mut t = media::format_time(pos);
+                if ui.song_time == 2
+                    && let Some(len) = np.length
+                {
+                    t = format!("{t} / {}", media::format_len(len));
+                }
+                o.text(Corner::LowerLeft, DECORATIVE_SIZE, WHITE, &t);
+            }
+            if ui.song_title
+                && let Some(np) = &np
+                && !np.title.is_empty()
+            {
+                o.text(Corner::LowerLeft, DECORATIVE_SIZE, WHITE, &np.title);
+            }
+        }
+        // upper left: help
+        if ui.help {
+            for (k, d) in HELP {
+                if k.is_empty() && d.is_empty() {
+                    o.gap(Corner::UpperLeft, HELP_SIZE);
+                } else if d.is_empty() {
+                    o.text(Corner::UpperLeft, HELP_SIZE, WHITE, k);
+                } else {
+                    o.columns(Corner::UpperLeft, HELP_SIZE, WHITE, &[(0.0, k), (9.5, d)]);
+                }
+            }
+        }
+    }
+
+    fn notify(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        self.notices.retain(|(m, _)| *m != msg);
+        self.notices.push((msg, Instant::now()));
+    }
+
+    fn media_key(&mut self, c: media::Command) {
+        if !self.media.send(c) {
+            self.notify("media control is not available on this platform");
         }
     }
 
@@ -465,6 +674,11 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(g) = self.gfx.as_mut() {
+                    g.overlay.scale = scale_factor as f32;
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let Some(g) = self.gfx.as_mut()
                     && size.width > 0
@@ -493,29 +707,60 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let blend = self.blend_time();
+                let fullscreen = self
+                    .gfx
+                    .as_ref()
+                    .is_some_and(|g| g.window.fullscreen().is_some());
+                let ui_before = self.ui;
                 match logical_key {
-                    Key::Named(NamedKey::Escape) => event_loop.exit(),
+                    Key::Named(NamedKey::Escape) => {
+                        if self.ui.help {
+                            self.ui.help = false;
+                        } else if fullscreen {
+                            self.toggle_fullscreen();
+                        } else {
+                            event_loop.exit();
+                        }
+                    }
                     Key::Named(NamedKey::Space) => self.next(blend),
                     Key::Named(NamedKey::Backspace) => self.prev(blend),
                     Key::Named(NamedKey::Enter) if self.alt => self.toggle_fullscreen(),
                     Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
+                    Key::Named(NamedKey::F1) => self.ui.help = !self.ui.help,
+                    Key::Named(NamedKey::F2) => self.ui.song_title = !self.ui.song_title,
+                    Key::Named(NamedKey::F3) => self.ui.song_time = (self.ui.song_time + 1) % 3,
+                    Key::Named(NamedKey::F4) => self.ui.preset_name = !self.ui.preset_name,
+                    Key::Named(NamedKey::F5) => self.ui.fps = !self.ui.fps,
+                    Key::Named(NamedKey::ScrollLock) => self.toggle_lock(),
                     Key::Character(c) => match c.to_lowercase().as_str() {
                         "n" => self.next(blend),
                         "p" => self.prev(blend),
                         "h" => self.next(0.0),
                         "r" => {
                             self.shuffle = !self.shuffle;
-                            log::info!("shuffle: {}", self.shuffle);
+                            self.notify(if self.shuffle {
+                                "random order"
+                            } else {
+                                "sequential order"
+                            });
                         }
-                        "l" => {
-                            self.locked = !self.locked;
-                            log::info!("preset lock: {}", self.locked);
-                        }
+                        "l" => self.toggle_lock(),
                         "f" => self.toggle_fullscreen(),
                         "q" => event_loop.exit(),
+                        "z" => self.media_key(media::Command::Previous),
+                        "x" => self.media_key(media::Command::Play),
+                        "c" => self.media_key(media::Command::Pause),
+                        "v" => self.media_key(media::Command::Stop),
+                        "b" => self.media_key(media::Command::Next),
                         _ => {}
                     },
                     _ => {}
+                }
+                let (a, b) = (ui_before, self.ui);
+                if (a.song_title, a.song_time, a.preset_name, a.fps)
+                    != (b.song_title, b.song_time, b.preset_name, b.fps)
+                {
+                    self.ui.save();
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
@@ -578,6 +823,9 @@ fn main() {
         shuffle,
         locked: false,
         alt: false,
+        ui: UiFlags::load(),
+        notices: Vec::new(),
+        media: media::Media::start(),
         gfx: None,
         ring,
         _stream: stream,

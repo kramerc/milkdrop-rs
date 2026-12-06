@@ -5,7 +5,8 @@ Ryan Geiss / Nullsoft. This is a standalone, cross-platform app (Windows/Linux/m
 `wgpu`. It runs the existing `.milk` preset library, warp/composite pixel shaders included.
 
 This is **altered source** derived from the Nullsoft MilkDrop 2 and NS-EEL2 releases. See
-[`LICENSE-NULLSOFT`](LICENSE-NULLSOFT) for the original notices.
+[`LICENSE-NULLSOFT`](LICENSE-NULLSOFT) for the original notices. The bundled
+Arimo font is under the SIL Open Font License ([`assets/fonts/OFL-Arimo.txt`](assets/fonts/OFL-Arimo.txt)).
 
 ## Running
 
@@ -28,13 +29,22 @@ Textures are looked up in a `textures/` directory next to the preset directory, 
 
 | Key | Action |
 |---|---|
+| F1 | show/hide the help screen |
 | `n` / Space | next preset (blend) |
 | `p` / Backspace | previous preset |
 | `h` | hard cut to the next preset |
 | `r` | toggle shuffle / sequential |
-| `l` | lock the current preset |
+| `l` / Scroll Lock | lock the current preset |
+| F2 / F3 / F4 / F5 | song title / song time (cycles position, position / length, off) / preset name / FPS |
+| `z` `x` `c` `v` `b` | media player: previous, play, pause, stop, next (Windows) |
 | `f` / F11 / Alt+Enter | fullscreen |
-| Esc / `q` | quit |
+| Esc | close help, leave fullscreen, quit |
+| `q` | quit |
+
+**Song info:**
+- On Windows, the song title, position and the `z`–`b` media keys come from the system media
+  session of whatever is playing (WACUP, Spotify, a browser, …).
+- Overlay choices (F2–F5) are saved to `milkdrop-rs/ui.ini` in the user config directory.
 
 **Options:**
 - `--duration SECS`: preset time.
@@ -61,6 +71,7 @@ the preset falls back to the default shader, as MilkDrop does.
 - In the 2013 source, the composite and blur passes bind `sampler_main` to `VS[0]` even though the
   newly warped frame is in `VS[1]`. This port samples the freshly warped frame, as projectM does.
   It has not yet been checked frame-by-frame against a reference build.
+- Song title/time overlays are Windows-only for now (MPRIS on Linux is not wired up yet).
 - Not ported: the D3D fixed-function ("no shaders") paths, sprites and custom messages, the
   in-app menus and preset editor, and ratings.
 - D3D9 half-texel offsets are dropped. The render target size follows the window.
