@@ -9,6 +9,10 @@ use ab_glyph::{Font, FontRef, GlyphId, ScaleFont};
 
 const FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Arimo.ttf");
 const ATLAS: u32 = 1024;
+/// Padding around a panel's text, in points (`PLAYLIST_INNER_MARGIN`, defines.h:204).
+const PANEL_PAD: f32 = 4.0;
+/// `DrawDarkTranslucentBox` color outside desktop mode (0xD0000000, pluginshell.cpp).
+const PANEL_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 208.0 / 255.0];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Corner {
@@ -33,6 +37,12 @@ struct GlyphEntry {
     offset: [f32; 2],
 }
 
+/// A dark box behind a run of queued lines, `lines[start..end]`.
+struct Panel {
+    start: usize,
+    end: usize,
+}
+
 /// One line of text queued for this frame.
 struct Line {
     /// Text segments with their x offset (in pixels) from the line start.
@@ -51,6 +61,7 @@ pub struct Overlay {
     glyphs: HashMap<(GlyphId, u32), GlyphEntry>,
     shelf: (u32, u32, u32), // x, y, row height
     lines: Vec<Line>,
+    panels: Vec<Panel>,
     verts: Vec<Vertex>,
     /// UI scale (window DPI factor).
     pub scale: f32,
@@ -75,7 +86,7 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32>, @loca
 "#;
 
 impl Overlay {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let font = FontRef::try_from_slice(FONT_BYTES).expect("bundled font");
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("text atlas"),
@@ -93,6 +104,9 @@ impl Overlay {
             texture_binding_view_dimension: None,
         });
         let atlas_view = atlas.create_view(&Default::default());
+        // Texel (0,0) is left out of glyph packing (the shelf starts at 1,1); make it opaque so
+        // panels can draw solid quads through the text pipeline.
+        Self::write_white_texel(queue, &atlas);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
@@ -182,9 +196,32 @@ impl Overlay {
             glyphs: HashMap::new(),
             shelf: (1, 1, 0),
             lines: Vec::new(),
+            panels: Vec::new(),
             verts: Vec::new(),
             scale: 1.0,
         }
+    }
+
+    fn write_white_texel(queue: &wgpu::Queue, atlas: &wgpu::Texture) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(1),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     fn make_vbuf(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
@@ -218,6 +255,44 @@ impl Overlay {
     /// Vertical gap, as a fraction of a line of the given size.
     pub fn gap(&mut self, corner: Corner, size: f32) {
         self.columns(corner, size, [0.0; 4], &[]);
+    }
+
+    /// Start a dark translucent box (`DrawDarkTranslucentBox`) behind the lines queued until
+    /// `end_panel`. Panels are laid out in the upper corners only.
+    pub fn begin_panel(&mut self) {
+        let n = self.lines.len();
+        self.panels.push(Panel { start: n, end: n });
+    }
+
+    pub fn end_panel(&mut self) {
+        if let Some(p) = self.panels.last_mut() {
+            p.end = self.lines.len();
+        }
+    }
+
+    /// Height of one line of `px` pixels.
+    fn line_height(&self, px: f32) -> f32 {
+        let f = self.font.as_scaled(px);
+        (f.ascent() - f.descent() + f.line_gap()).ceil()
+    }
+
+    fn margin(&self) -> f32 {
+        (6.0 * self.scale).round()
+    }
+
+    /// How many lines of `size` points fit inside a panel placed below the upper-left lines
+    /// queued so far and above the lower-left ones, on a screen `screen_h` pixels tall
+    /// (`lines_available` in `MyRenderUI`).
+    pub fn lines_fit(&self, size: f32, screen_h: u32) -> usize {
+        let used: f32 = self
+            .lines
+            .iter()
+            .filter(|l| l.corner != Corner::UpperRight)
+            .map(|l| self.line_height(l.size))
+            .sum();
+        let pads = 2.0 * (PANEL_PAD * self.scale).round();
+        let free = screen_h as f32 - 2.0 * self.margin() - used - pads;
+        (free / self.line_height(size * self.scale)).max(0.0) as usize
     }
 
     fn line_width(&self, size: f32, s: &str) -> f32 {
@@ -304,6 +379,20 @@ impl Overlay {
         Some(entry)
     }
 
+    /// A solid rectangle (pixel coordinates), drawn with the opaque texel at (0,0).
+    fn emit_quad(&mut self, [x0, y0, x1, y1]: [f32; 4], color: [f32; 4], (sw, sh): (f32, f32)) {
+        let to_ndc = |px: f32, py: f32| [px / sw * 2.0 - 1.0, 1.0 - py / sh * 2.0];
+        let uv = [0.5 / ATLAS as f32; 2];
+        let v = |p: [f32; 2]| Vertex { pos: p, uv, color };
+        let (a, b, c, d) = (
+            v(to_ndc(x0, y0)),
+            v(to_ndc(x1, y0)),
+            v(to_ndc(x1, y1)),
+            v(to_ndc(x0, y1)),
+        );
+        self.verts.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+
     fn emit_text(
         &mut self,
         queue: &wgpu::Queue,
@@ -362,45 +451,80 @@ impl Overlay {
         height: u32,
     ) {
         let lines = std::mem::take(&mut self.lines);
+        let panels = std::mem::take(&mut self.panels);
         if lines.is_empty() {
             return;
         }
         let screen = (width as f32, height as f32);
-        let margin = (6.0 * self.scale).round();
+        let margin = self.margin();
+        let pad = (PANEL_PAD * self.scale).round();
         let (mut y_ul, mut y_ur, mut y_ll) = (margin, margin, screen.1 - margin);
         self.verts.clear();
-        // lower-left lines stack upward, so lay them out last-first
-        let ll: Vec<&Line> = lines
-            .iter()
-            .filter(|l| l.corner == Corner::LowerLeft)
-            .rev()
-            .collect();
-        let others = lines.iter().filter(|l| l.corner != Corner::LowerLeft);
-        for l in others.chain(ll) {
-            let (ascent, line_h) = {
-                let f = self.font.as_scaled(l.size);
-                (f.ascent(), (f.ascent() - f.descent() + f.line_gap()).ceil())
-            };
-            let full: String = l.segments.iter().map(|(_, s)| s.as_str()).collect();
+        // Pass 1: place every line (x, top, width, height). Lower-left lines stack upward,
+        // so they are placed last-first.
+        let mut place = vec![(0.0f32, 0.0f32, 0.0f32, 0.0f32); lines.len()];
+        let ll = (0..lines.len())
+            .filter(|&i| lines[i].corner == Corner::LowerLeft)
+            .rev();
+        let others = (0..lines.len()).filter(|&i| lines[i].corner != Corner::LowerLeft);
+        for i in others.chain(ll) {
+            let l = &lines[i];
+            let line_h = self.line_height(l.size);
+            let w = l
+                .segments
+                .iter()
+                .map(|(dx, s)| dx + self.line_width(l.size, s))
+                .fold(0.0, f32::max);
+            let starts = panels.iter().any(|p| p.start == i && p.end > i);
+            let ends = panels.iter().any(|p| p.end == i + 1 && p.start <= i);
             let (x, top) = match l.corner {
-                Corner::UpperLeft => {
-                    let t = y_ul;
-                    y_ul += line_h;
-                    (margin, t)
-                }
-                Corner::UpperRight => {
-                    let t = y_ur;
-                    y_ur += line_h;
-                    (screen.0 - margin - self.line_width(l.size, &full), t)
+                Corner::UpperLeft | Corner::UpperRight => {
+                    let y = if l.corner == Corner::UpperLeft {
+                        &mut y_ul
+                    } else {
+                        &mut y_ur
+                    };
+                    if starts {
+                        *y += pad;
+                    }
+                    let t = *y;
+                    *y += line_h;
+                    if ends {
+                        *y += pad;
+                    }
+                    let full: String = l.segments.iter().map(|(_, s)| s.as_str()).collect();
+                    let x = if l.corner == Corner::UpperLeft {
+                        margin + if in_panel(&panels, i) { pad } else { 0.0 }
+                    } else {
+                        screen.0 - margin - self.line_width(l.size, &full)
+                    };
+                    (x, t)
                 }
                 Corner::LowerLeft => {
                     y_ll -= line_h;
                     (margin, y_ll)
                 }
             };
+            place[i] = (x, top, w, line_h);
+        }
+        // Pass 2: panel boxes, behind the text.
+        for p in &panels {
+            if p.start >= p.end {
+                continue;
+            }
+            let rows = &place[p.start..p.end];
+            let x0 = rows.iter().map(|r| r.0).fold(f32::MAX, f32::min) - pad;
+            let x1 = rows.iter().map(|r| r.0 + r.2).fold(0.0, f32::max) + pad;
+            let y0 = rows[0].1 - pad;
+            let y1 = rows.iter().map(|r| r.1 + r.3).fold(0.0, f32::max) + pad;
+            self.emit_quad([x0, y0, x1, y1], PANEL_COLOR, screen);
+        }
+        // Pass 3: text with its drop shadow.
+        for (l, &(x, top, _, _)) in lines.iter().zip(&place) {
             if l.color[3] <= 0.0 {
                 continue;
             }
+            let ascent = self.font.as_scaled(l.size).ascent();
             let shadow = (l.size / 14.0).max(1.0).round();
             let baseline = (top + ascent).round();
             for (dx, s) in &l.segments {
@@ -449,4 +573,8 @@ impl Overlay {
         }
         queue.submit([enc.finish()]);
     }
+}
+
+fn in_panel(panels: &[Panel], i: usize) -> bool {
+    panels.iter().any(|p| (p.start..p.end).contains(&i))
 }

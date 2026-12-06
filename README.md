@@ -35,11 +35,12 @@ Textures are looked up in a `textures/` directory next to the preset directory, 
 | `p` / Backspace | previous preset |
 | `h` | hard cut to the next preset |
 | `r` | toggle shuffle / sequential |
-| `l` / Scroll Lock | lock the current preset |
+| `l` | load a specific preset: browse folders with the arrow keys, PgUp/PgDn, Home/End or a letter; Enter loads (hard cut), Space blends, Esc closes. Entering a folder makes it the playlist, and it is remembered |
+| `y` / Scroll Lock | lock the current preset |
 | F2 / F3 / F4 / F5 | song title / song time (cycles position, position / length, off) / preset name / FPS |
 | `z` `x` `c` `v` `b` | media player: previous, play, pause, stop, next (Windows) |
 | `f` / F11 / Alt+Enter / double-click | fullscreen |
-| Esc | close help, leave fullscreen, quit |
+| Esc | close help or a menu, leave fullscreen, quit |
 | `q` | quit |
 
 **Song info:**

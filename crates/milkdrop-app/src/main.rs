@@ -10,7 +10,8 @@ mod media;
 mod overlay;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use audio::{Capture, DeviceEntry, Ring, Source};
@@ -46,7 +47,8 @@ keys:
   F1                 show/hide help (lists all keys)
   n / space          next preset (blend)        p / backspace   previous preset
   h                  hard cut to next preset    r               toggle shuffle
-  l / scroll lock    lock / unlock current preset
+  l                  load a specific preset (arrows, enter, esc)
+  y / scroll lock    lock / unlock current preset
   F2 / F3 / F4 / F5  song title / song time / preset name / fps
   z x c v b          media: previous, play, pause, stop, next (Windows)
   d                  choose the audio source (up/down, enter, esc)
@@ -144,7 +146,18 @@ fn default_preset_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// Deepest folder level `scan_presets` descends to, so a junction loop can't recurse forever.
+const SCAN_DEPTH: usize = 16;
+
 fn scan_presets(dir: &Path, out: &mut Vec<PathBuf>) {
+    scan_presets_until(dir, out, &AtomicBool::new(false), SCAN_DEPTH);
+}
+
+/// Recursive `.milk` scan that gives up when `cancel` is set (a newer scan replaced it).
+fn scan_presets_until(dir: &Path, out: &mut Vec<PathBuf>, cancel: &AtomicBool, depth: usize) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -152,7 +165,9 @@ fn scan_presets(dir: &Path, out: &mut Vec<PathBuf>) {
     entries.sort_by_key(|p| p.to_string_lossy().to_lowercase());
     for p in entries {
         if p.is_dir() {
-            scan_presets(&p, out);
+            if depth > 0 {
+                scan_presets_until(&p, out, cancel, depth - 1);
+            }
         } else if p
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("milk"))
@@ -186,69 +201,91 @@ fn config_file() -> Option<PathBuf> {
     base.map(|b| b.join("milkdrop-rs").join("ui.ini"))
 }
 
-/// Parse `ui.ini`: the overlay flags and the saved audio source.
-fn parse_settings(text: &str) -> (UiFlags, Option<Source>) {
-    let mut f = UiFlags::default();
-    let mut audio = None;
+/// Everything kept in `ui.ini`.
+#[derive(Clone, Debug, Default)]
+struct Settings {
+    ui: UiFlags,
+    audio: Option<Source>,
+    /// Folder chosen in the `L` menu (milk2.ini's `szPresetDir`).
+    preset_dir: Option<PathBuf>,
+}
+
+fn parse_settings(text: &str) -> Settings {
+    let mut s = Settings::default();
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else {
             continue;
         };
         let k = k.trim();
-        if k == "sAudioSource" {
-            audio = Source::from_ini(v);
-            continue;
+        match k {
+            "sAudioSource" => {
+                s.audio = Source::from_ini(v);
+                continue;
+            }
+            "szPresetDir" => {
+                let v = v.trim();
+                s.preset_dir = (!v.is_empty()).then(|| PathBuf::from(v));
+                continue;
+            }
+            _ => {}
         }
         let v: u8 = v.trim().parse().unwrap_or(0);
         match k {
-            "bShowSongTitle" => f.song_title = v != 0,
-            "nShowSongTime" => f.song_time = v.min(2),
-            "bShowPresetInfo" => f.preset_name = v != 0,
-            "bShowFPS" => f.fps = v != 0,
+            "bShowSongTitle" => s.ui.song_title = v != 0,
+            "nShowSongTime" => s.ui.song_time = v.min(2),
+            "bShowPresetInfo" => s.ui.preset_name = v != 0,
+            "bShowFPS" => s.ui.fps = v != 0,
             _ => {}
         }
     }
-    (f, audio)
+    s
 }
 
-fn format_settings(ui: &UiFlags, audio: Option<&Source>) -> String {
+fn format_settings(s: &Settings) -> String {
+    let ui = &s.ui;
     let mut text = format!(
-        "bShowSongTitle={}
-nShowSongTime={}
-bShowPresetInfo={}
-bShowFPS={}
-",
+        "bShowSongTitle={}\nnShowSongTime={}\nbShowPresetInfo={}\nbShowFPS={}\n",
         u8::from(ui.song_title),
         ui.song_time,
         u8::from(ui.preset_name),
         u8::from(ui.fps)
     );
-    if let Some(a) = audio {
-        text.push_str(&format!(
-            "sAudioSource={}
-",
-            a.to_ini()
-        ));
+    if let Some(a) = &s.audio {
+        text.push_str(&format!("sAudioSource={}\n", a.to_ini()));
+    }
+    if let Some(d) = &s.preset_dir {
+        text.push_str(&format!("szPresetDir={}\n", d.display()));
     }
     text
 }
 
-fn load_settings() -> (UiFlags, Option<Source>) {
+fn load_settings() -> Settings {
     config_file()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| parse_settings(&t))
         .unwrap_or_default()
 }
 
-fn save_settings(ui: &UiFlags, audio: Option<&Source>) {
+fn save_settings(s: &Settings) {
     let Some(path) = config_file() else { return };
     let ok = path
         .parent()
         .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
-        && std::fs::write(&path, format_settings(ui, audio)).is_ok();
+        && std::fs::write(&path, format_settings(s)).is_ok();
     if !ok {
         log::debug!("could not save {}", path.display());
     }
+}
+
+/// An absolute form of `p` (empty means the current directory), so menu paths and playlist
+/// paths compare equal.
+fn abs_path(p: &Path) -> PathBuf {
+    let p = if p.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        p
+    };
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// Help screen lines: (key column, description). Indented keys start with two spaces;
@@ -263,8 +300,10 @@ const HELP: &[(&str, &str)] = &[
     ("  SPACE / N", "soft cut to next preset"),
     ("  H", "hard cut to next preset"),
     ("  BACKSPACE / P", "go back to previous preset"),
-    ("  SCROLL LOCK / L", "[un]lock current preset"),
+    ("  SCROLL LOCK / Y", "[un]lock current preset"),
+    ("", ""),
     ("  R", "toggle random/sequential preset order"),
+    ("  L", "load specific preset"),
     ("", ""),
     ("INFO DISPLAY KEYS:", ""),
     ("  F1  help", "F4  preset name"),
@@ -280,6 +319,21 @@ const DECORATIVE_SIZE: f32 = 22.0;
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const NOTICE_SECS: f32 = 2.5;
 
+/// `L` menu colors (defines.h:206-213), from 0xAARRGGBB.
+const fn argb(c: u32) -> [f32; 4] {
+    [
+        ((c >> 16) & 0xFF) as f32 / 255.0,
+        ((c >> 8) & 0xFF) as f32 / 255.0,
+        (c & 0xFF) as f32 / 255.0,
+        (c >> 24) as f32 / 255.0,
+    ]
+}
+const PLAYLIST_COLOR_PLAYING_TRACK: [f32; 4] = argb(0xFFCCFF00);
+const PLAYLIST_COLOR_HILITE_TRACK: [f32; 4] = argb(0xFFFF5050);
+const PLAYLIST_COLOR_BOTH: [f32; 4] = argb(0xFFFFCC22);
+const PLAYLIST_COLOR_NORMAL: [f32; 4] = argb(0xFFCCCCCC);
+const DIR_COLOR: [f32; 4] = argb(0xFF88CCFF);
+
 struct Gfx {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -294,6 +348,116 @@ struct Gfx {
 struct DeviceMenu {
     entries: Vec<DeviceEntry>,
     cursor: usize,
+}
+
+/// One row of the `L` menu.
+#[derive(Clone, Debug, PartialEq)]
+enum Entry {
+    Parent,
+    Dir(String),
+    File(PathBuf),
+}
+
+/// The `L` menu (MilkDrop's `UI_LOAD`): one folder's subfolders and presets, with a cursor.
+struct LoadMenu {
+    dir: PathBuf,
+    entries: Vec<Entry>,
+    cursor: usize,
+    /// Rows per page at the last draw; PgUp/PgDn move by this much.
+    page: usize,
+}
+
+/// `[ .. ]`, then subfolders, then `.milk` files, each sorted case-insensitively
+/// (`__UpdatePresetList` lists the `m_nDirs` folders before the presets).
+fn list_dir(dir: &Path) -> Vec<Entry> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(e.file_name().to_string_lossy().into_owned());
+            } else if p
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("milk"))
+            {
+                files.push(p);
+            }
+        }
+    }
+    dirs.sort_by_key(|d| d.to_lowercase());
+    files.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+    let parent = dir.parent().map(|_| Entry::Parent);
+    parent
+        .into_iter()
+        .chain(dirs.into_iter().map(Entry::Dir))
+        .chain(files.into_iter().map(Entry::File))
+        .collect()
+}
+
+impl LoadMenu {
+    /// List `dir`, with the cursor on `current` if it is there, else on the first preset.
+    fn open(dir: &Path, current: Option<&Path>) -> Self {
+        let entries = list_dir(dir);
+        let cursor = entries
+            .iter()
+            .position(|e| matches!(e, Entry::File(p) if Some(p.as_path()) == current))
+            .or_else(|| entries.iter().position(|e| matches!(e, Entry::File(_))))
+            .unwrap_or(0);
+        LoadMenu {
+            dir: dir.to_path_buf(),
+            entries,
+            cursor,
+            page: 1,
+        }
+    }
+
+    /// Move the cursor, stopping at either end (VK_UP / VK_DOWN / VK_PRIOR / VK_NEXT).
+    fn step(&mut self, delta: isize) {
+        let last = self.entries.len().saturating_sub(1) as isize;
+        self.cursor = (self.cursor as isize + delta).clamp(0, last) as usize;
+    }
+
+    /// Jump to the first preset starting with `c`, ignoring case (`SeekToPreset`).
+    fn seek(&mut self, c: char) {
+        let c = c.to_ascii_uppercase();
+        if let Some(i) = self.entries.iter().position(|e| {
+            matches!(e, Entry::File(p) if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.chars().next())
+                .is_some_and(|f| f.to_ascii_uppercase() == c))
+        }) {
+            self.cursor = i;
+        }
+    }
+}
+
+enum Menu {
+    Device(DeviceMenu),
+    Load(LoadMenu),
+}
+
+/// A background playlist scan started by entering a folder in the `L` menu.
+struct Scan {
+    dir: PathBuf,
+    rx: mpsc::Receiver<Vec<PathBuf>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What the overlays show besides the menus.
+struct Hud<'a> {
+    ui: &'a UiFlags,
+    media: &'a media::Media,
+    active: Option<&'a Source>,
+    current: Option<&'a Path>,
+    locked: bool,
 }
 
 struct App {
@@ -312,7 +476,12 @@ struct App {
     capture: Option<Capture>,
     /// The source saved in `ui.ini` (not changed by `--device`, `--input` or a fallback).
     saved_audio: Option<Source>,
-    device_menu: Option<DeviceMenu>,
+    /// Folder the playlist was scanned from, and where the `L` menu opens.
+    preset_dir: PathBuf,
+    /// The folder saved in `ui.ini` (changed only from the `L` menu, not by a command-line path).
+    saved_preset_dir: Option<PathBuf>,
+    scan: Option<Scan>,
+    menu: Option<Menu>,
     /// Last cursor position in the window, for double-click detection.
     mouse_pos: PhysicalPosition<f64>,
     /// Time and position of the last left press that may start a double-click.
@@ -329,6 +498,20 @@ impl App {
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         self.rng
+    }
+
+    fn save(&self) {
+        save_settings(&Settings {
+            ui: self.ui,
+            audio: self.saved_audio.clone(),
+            preset_dir: self.saved_preset_dir.clone(),
+        });
+    }
+
+    fn current_preset(&self) -> Option<&Path> {
+        self.history
+            .get(self.hist_pos)
+            .map(|&i| self.presets[i].as_path())
     }
 
     fn load_index(&mut self, idx: usize, blend: f32) -> bool {
@@ -478,7 +661,7 @@ impl App {
             .texture_dirs
             .extend(tex_guess.into_iter().filter(|d| d.is_dir()));
 
-        let mut overlay = Overlay::new(&device, config.format);
+        let mut overlay = Overlay::new(&device, &queue, config.format);
         overlay.scale = window.scale_factor() as f32;
         let engine = milkdrop::Engine::new(
             device.clone(),
@@ -535,14 +718,17 @@ impl App {
         };
         let view = frame.texture.create_view(&Default::default());
         let req = gfx.engine.render(&self.left, &self.right, dt, &view);
-        Self::draw_overlays(
-            gfx,
-            &self.ui,
-            &mut self.notices,
-            &self.media,
-            self.device_menu.as_ref(),
-            self.capture.as_ref().map(|c| &c.source),
-        );
+        let hud = Hud {
+            ui: &self.ui,
+            media: &self.media,
+            active: self.capture.as_ref().map(|c| &c.source),
+            current: self
+                .history
+                .get(self.hist_pos)
+                .map(|&i| self.presets[i].as_path()),
+            locked: self.locked,
+        };
+        Self::draw_overlays(gfx, &mut self.notices, self.menu.as_mut(), &hud);
         gfx.overlay.render(
             &gfx.device,
             &gfx.queue,
@@ -557,17 +743,18 @@ impl App {
         {
             self.next(blend);
         }
+        self.poll_scan();
     }
 
     /// Queue this frame's text, as MilkDrop's `MyRenderUI` lays it out.
     fn draw_overlays(
         gfx: &mut Gfx,
-        ui: &UiFlags,
         notices: &mut Vec<(String, Instant)>,
-        media: &media::Media,
-        menu: Option<&DeviceMenu>,
-        active: Option<&Source>,
+        menu: Option<&mut Menu>,
+        hud: &Hud,
     ) {
+        let (ui, media, active) = (hud.ui, hud.media, hud.active);
+        let screen_h = gfx.config.height;
         let o = &mut gfx.overlay;
         // upper right: preset name, fps, then notifications
         if ui.preset_name
@@ -611,8 +798,10 @@ impl App {
                 o.text(Corner::LowerLeft, DECORATIVE_SIZE, WHITE, &np.title);
             }
         }
-        // upper left: audio source menu or help
-        if let Some(m) = menu {
+        // upper left: a menu or help
+        if let Some(Menu::Load(m)) = menu {
+            Self::draw_load_menu(o, m, hud, screen_h);
+        } else if let Some(Menu::Device(m)) = menu {
             o.text(
                 Corner::UpperLeft,
                 HELP_SIZE,
@@ -663,6 +852,53 @@ impl App {
         }
     }
 
+    /// The `UI_LOAD` branch of `MyRenderUI`.
+    fn draw_load_menu(o: &mut Overlay, m: &mut LoadMenu, hud: &Hud, screen_h: u32) {
+        const UL: Corner = Corner::UpperLeft;
+        // IDS_LOAD_WHICH_PRESET_PLUS_COMMANDS, without INS/rename and DEL/delete (not ported)
+        o.text(
+            UL,
+            HELP_SIZE,
+            WHITE,
+            "Load which preset?  (arrow keys to scroll; Esc/close, Enter/select)",
+        );
+        o.text(
+            UL,
+            HELP_SIZE,
+            WHITE,
+            &format!("Directory of: {}", m.dir.display()),
+        );
+        o.gap(UL, HELP_SIZE / 2.0);
+        // 2.25c caps a page at MAX_PRESETS_PER_PAGE (32); fill the height instead, as WACUP does.
+        m.page = o.lines_fit(HELP_SIZE, screen_h).max(1);
+        let first = m.cursor - m.cursor % m.page;
+        let last = (first + m.page).min(m.entries.len());
+        o.begin_panel();
+        for (i, e) in m.entries.iter().enumerate().take(last).skip(first) {
+            let running = matches!(e, Entry::File(p) if Some(p.as_path()) == hud.current);
+            let selected = i == m.cursor;
+            let mut label = match e {
+                Entry::Parent => " [ .. ] (parent directory) ".to_owned(),
+                Entry::Dir(d) => format!(" [ {d} ] "),
+                Entry::File(p) => {
+                    format!(" {} ", p.file_stem().unwrap_or_default().to_string_lossy())
+                }
+            };
+            if running && hud.locked {
+                label.push_str("<locked> ");
+            }
+            let color = match (running, selected) {
+                (true, true) => PLAYLIST_COLOR_BOTH,
+                (true, false) => PLAYLIST_COLOR_PLAYING_TRACK,
+                (false, true) => PLAYLIST_COLOR_HILITE_TRACK,
+                _ if matches!(e, Entry::File(_)) => PLAYLIST_COLOR_NORMAL,
+                _ => DIR_COLOR,
+            };
+            o.text(UL, HELP_SIZE, color, &label);
+        }
+        o.end_panel();
+    }
+
     fn notify(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
         self.notices.retain(|(m, _)| *m != msg);
@@ -670,7 +906,8 @@ impl App {
     }
 
     fn toggle_device_menu(&mut self) {
-        if self.device_menu.take().is_some() {
+        if matches!(self.menu, Some(Menu::Device(_))) {
+            self.menu = None;
             return;
         }
         let entries = audio::list_devices();
@@ -680,30 +917,158 @@ impl App {
             .position(|e| Some(&e.source) == active)
             .unwrap_or(0);
         self.ui.help = false;
-        self.device_menu = Some(DeviceMenu { entries, cursor });
+        self.menu = Some(Menu::Device(DeviceMenu { entries, cursor }));
     }
 
-    /// Keys for the open audio menu. Returns false for keys it leaves to the normal handler.
-    fn menu_key(&mut self, key: &Key) -> bool {
-        let Some(menu) = self.device_menu.as_mut() else {
+    /// `L`: open the load menu on the playlist's folder.
+    fn open_load_menu(&mut self) {
+        let m = LoadMenu::open(&self.preset_dir, self.current_preset());
+        self.ui.help = false;
+        self.menu = Some(Menu::Load(m));
+    }
+
+    /// Keys for an open menu. Returns false for keys it leaves to the normal handler.
+    /// Held keys (`repeat`) only scroll.
+    fn menu_key(&mut self, key: &Key, repeat: bool) -> bool {
+        let scroll = matches!(
+            key,
+            Key::Named(
+                NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::PageUp | NamedKey::PageDown
+            )
+        );
+        if repeat && !scroll {
+            return self.menu.is_some();
+        }
+        match self.menu.as_mut() {
+            None => false,
+            Some(Menu::Load(_)) => self.load_key(key),
+            Some(Menu::Device(menu)) => {
+                let n = menu.entries.len().max(1);
+                match key {
+                    Key::Named(NamedKey::ArrowUp) => menu.cursor = (menu.cursor + n - 1) % n,
+                    Key::Named(NamedKey::ArrowDown) => menu.cursor = (menu.cursor + 1) % n,
+                    Key::Named(NamedKey::Enter) if !self.alt => {
+                        let entry = menu.entries.get(menu.cursor).cloned();
+                        self.menu = None;
+                        if let Some(e) = entry {
+                            self.switch_audio(&e);
+                        }
+                    }
+                    Key::Named(NamedKey::Escape) => self.menu = None,
+                    Key::Character(c) if c.eq_ignore_ascii_case("d") => self.menu = None,
+                    _ => return false,
+                }
+                true
+            }
+        }
+    }
+
+    /// Keys for the `L` menu (`UI_LOAD` in `MyWindowProc` and `HandleRegularKey`).
+    fn load_key(&mut self, key: &Key) -> bool {
+        let blend = self.blend_time();
+        let Some(Menu::Load(m)) = self.menu.as_mut() else {
             return false;
         };
-        let n = menu.entries.len().max(1);
+        let page = m.page.max(1) as isize;
         match key {
-            Key::Named(NamedKey::ArrowUp) => menu.cursor = (menu.cursor + n - 1) % n,
-            Key::Named(NamedKey::ArrowDown) => menu.cursor = (menu.cursor + 1) % n,
-            Key::Named(NamedKey::Enter) if !self.alt => {
-                let entry = menu.entries.get(menu.cursor).cloned();
-                self.device_menu = None;
-                if let Some(e) = entry {
-                    self.switch_audio(&e);
-                }
-            }
-            Key::Named(NamedKey::Escape) => self.device_menu = None,
-            Key::Character(c) if c.eq_ignore_ascii_case("d") => self.device_menu = None,
+            Key::Named(NamedKey::ArrowUp) => m.step(-1),
+            Key::Named(NamedKey::ArrowDown) => m.step(1),
+            Key::Named(NamedKey::PageUp) => m.step(-page),
+            Key::Named(NamedKey::PageDown) => m.step(page),
+            Key::Named(NamedKey::Home) => m.cursor = 0,
+            Key::Named(NamedKey::End) => m.cursor = m.entries.len().saturating_sub(1),
+            // Left closes rather than seeking the song back, as in the original.
+            Key::Named(NamedKey::Escape | NamedKey::ArrowLeft) => self.menu = None,
+            Key::Named(NamedKey::ArrowRight) => {}
+            Key::Named(NamedKey::Enter) if !self.alt => self.pick(0.0),
+            Key::Named(NamedKey::Space) => self.pick(blend),
+            // Letters seek, `l` included, so `L` doesn't close the menu (HandleRegularKey).
+            Key::Character(c) => match c.chars().next() {
+                Some(ch) if c.chars().count() == 1 && ch.is_ascii_alphabetic() => m.seek(ch),
+                _ => return false,
+            },
             _ => return false,
         }
         true
+    }
+
+    /// Enter or Space in the `L` menu: open the folder or load the preset under the cursor.
+    fn pick(&mut self, blend: f32) {
+        let Some(Menu::Load(m)) = &self.menu else {
+            return;
+        };
+        match m.entries.get(m.cursor).cloned() {
+            Some(Entry::Parent) => {
+                if let Some(p) = m.dir.parent().map(Path::to_path_buf) {
+                    self.browse(p);
+                }
+            }
+            Some(Entry::Dir(d)) => {
+                let dir = m.dir.join(d);
+                self.browse(dir);
+            }
+            Some(Entry::File(p)) => self.load_path(&p, blend),
+            None => {}
+        }
+    }
+
+    /// Show `dir` in the `L` menu and make it the playlist folder. The playlist is rescanned
+    /// on a thread (as `UpdatePresetList` does): going up to a large folder could take a while.
+    fn browse(&mut self, dir: PathBuf) {
+        self.menu = Some(Menu::Load(LoadMenu::open(&dir, self.current_preset())));
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let root = dir.clone();
+        std::thread::spawn(move || {
+            let mut found = Vec::new();
+            scan_presets_until(&root, &mut found, &flag, SCAN_DEPTH);
+            if !flag.load(Ordering::Relaxed) {
+                let _ = tx.send(found);
+            }
+        });
+        // Replacing a running scan cancels it (`Scan::drop`).
+        self.scan = Some(Scan { dir, rx, cancel });
+    }
+
+    /// Adopt a finished folder scan as the playlist. A folder without presets is only browsed;
+    /// the playlist stays as it was.
+    fn poll_scan(&mut self) {
+        let Some(found) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok()) else {
+            return;
+        };
+        let Some(scan) = self.scan.take() else { return };
+        if found.is_empty() {
+            return;
+        }
+        let current = self.current_preset().map(Path::to_path_buf);
+        self.history = current
+            .and_then(|c| found.iter().position(|p| *p == c))
+            .into_iter()
+            .collect();
+        self.hist_pos = 0;
+        self.notify(format!("{} presets", found.len()));
+        self.presets = found;
+        self.preset_dir = scan.dir.clone();
+        self.saved_preset_dir = Some(scan.dir.clone());
+        self.save();
+    }
+
+    /// Load a preset chosen in the `L` menu; it becomes the next history entry, so Backspace
+    /// returns to the preset before it.
+    fn load_path(&mut self, path: &Path, blend: f32) {
+        let idx = match self.presets.iter().position(|p| p == path) {
+            Some(i) => i,
+            // Not in the playlist yet (its folder is still being scanned).
+            None => {
+                self.presets.push(path.to_path_buf());
+                self.presets.len() - 1
+            }
+        };
+        self.history.truncate(self.hist_pos + 1);
+        self.history.push(idx);
+        self.hist_pos = self.history.len() - 1;
+        self.load_index(idx, blend);
     }
 
     /// Capture from `entry` and remember it; keeps the current capture if it can't be opened.
@@ -712,7 +1077,7 @@ impl App {
             Ok(c) => {
                 self.capture = Some(c);
                 self.saved_audio = Some(entry.source.clone());
-                save_settings(&self.ui, self.saved_audio.as_ref());
+                self.save();
                 self.notify(format!("audio: {}", entry.label));
             }
             Err(e) => {
@@ -800,11 +1165,16 @@ impl ApplicationHandler for App {
                     KeyEvent {
                         logical_key,
                         state: ElementState::Pressed,
-                        repeat: false,
+                        repeat,
                         ..
                     },
                 ..
             } => {
+                if repeat {
+                    // Held keys only scroll an open menu (nRepeat in MyWindowProc).
+                    self.menu_key(&logical_key, true);
+                    return;
+                }
                 let blend = self.blend_time();
                 let fullscreen = self
                     .gfx
@@ -812,7 +1182,7 @@ impl ApplicationHandler for App {
                     .is_some_and(|g| g.window.fullscreen().is_some());
                 let ui_before = self.ui;
                 match &logical_key {
-                    _ if self.menu_key(&logical_key) => {}
+                    _ if self.menu_key(&logical_key, false) => {}
                     Key::Named(NamedKey::Escape) => {
                         if self.ui.help {
                             self.ui.help = false;
@@ -829,7 +1199,7 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::F1) => {
                         self.ui.help = !self.ui.help;
                         if self.ui.help {
-                            self.device_menu = None;
+                            self.menu = None;
                         }
                     }
                     Key::Named(NamedKey::F2) => self.ui.song_title = !self.ui.song_title,
@@ -849,7 +1219,8 @@ impl ApplicationHandler for App {
                                 "sequential order"
                             });
                         }
-                        "l" => self.toggle_lock(),
+                        "l" => self.open_load_menu(),
+                        "y" => self.toggle_lock(),
                         "f" => self.toggle_fullscreen(),
                         "q" => event_loop.exit(),
                         "z" => self.media_key(media::Command::Previous),
@@ -866,7 +1237,7 @@ impl ApplicationHandler for App {
                 if (a.song_title, a.song_time, a.preset_name, a.fps)
                     != (b.song_title, b.song_time, b.preset_name, b.fps)
                 {
-                    save_settings(&self.ui, self.saved_audio.as_ref());
+                    self.save();
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
@@ -927,15 +1298,28 @@ fn main() {
         return;
     }
 
+    let settings = load_settings();
+    // A command-line path, then the folder saved from the L menu, then the default folders.
     let mut presets = Vec::new();
+    let mut preset_dir = None;
     match &opts.path {
-        Some(p) if p.is_file() => presets.push(p.clone()),
-        Some(p) => scan_presets(p, &mut presets),
+        Some(p) if p.is_file() => {
+            presets.push(abs_path(p));
+            preset_dir = p.parent().map(abs_path);
+        }
+        Some(p) => {
+            let d = abs_path(p);
+            scan_presets(&d, &mut presets);
+            preset_dir = Some(d);
+        }
         None => {
-            for d in default_preset_dirs() {
+            let saved = settings.preset_dir.clone().filter(|d| d.is_dir());
+            for d in saved.into_iter().chain(default_preset_dirs()) {
+                let d = abs_path(&d);
                 scan_presets(&d, &mut presets);
                 if !presets.is_empty() {
                     log::info!("presets from {}", d.display());
+                    preset_dir = Some(d);
                     break;
                 }
             }
@@ -947,7 +1331,12 @@ fn main() {
     }
     log::info!("{} presets", presets.len());
 
-    let (ui, saved_audio) = load_settings();
+    let Settings {
+        ui,
+        audio: saved_audio,
+        preset_dir: saved_preset_dir,
+    } = settings;
+    let preset_dir = preset_dir.unwrap_or_else(|| abs_path(Path::new("")));
     let mut notices = Vec::new();
     // --device, then --input, then the saved choice, then the platform default.
     let source = match &opts.device {
@@ -1010,7 +1399,10 @@ fn main() {
         ring,
         capture,
         saved_audio,
-        device_menu: None,
+        preset_dir,
+        saved_preset_dir,
+        scan: None,
+        menu: None,
         mouse_pos: PhysicalPosition::new(0.0, 0.0),
         last_click: None,
         last_frame: Instant::now(),
@@ -1036,16 +1428,75 @@ mod tests {
             ..Default::default()
         };
         let audio = Source::Input("wasapi:{mic}".into());
-        let (u, a) = parse_settings(&format_settings(&ui, Some(&audio)));
+        let dir = PathBuf::from("/presets/My Faves/Größe");
+        let s = parse_settings(&format_settings(&Settings {
+            ui,
+            audio: Some(audio.clone()),
+            preset_dir: Some(dir.clone()),
+        }));
+        let u = s.ui;
         assert_eq!(
             (u.song_title, u.song_time, u.preset_name, u.fps),
             (true, 2, false, true)
         );
-        assert_eq!(a, Some(audio));
-        // files written before the audio key still load
-        let (u, a) = parse_settings("bShowPresetInfo=1\nnShowSongTime=7\n");
-        assert!(u.preset_name);
-        assert_eq!(u.song_time, 2);
-        assert_eq!(a, None);
+        assert_eq!(s.audio, Some(audio));
+        assert_eq!(s.preset_dir, Some(dir));
+        // files written before the audio and folder keys still load
+        let s = parse_settings("bShowPresetInfo=1\nnShowSongTime=7\n");
+        assert!(s.ui.preset_name);
+        assert_eq!(s.ui.song_time, 2);
+        assert_eq!(s.audio, None);
+        assert_eq!(s.preset_dir, None);
+    }
+
+    /// A scratch folder: `b dir/`, `A dir/`, `zeta.milk`, `Alpha.milk`, `beta.MILK`, `notes.txt`.
+    fn sample_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("milkdrop-rs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("b dir")).unwrap();
+        std::fs::create_dir_all(d.join("A dir")).unwrap();
+        for f in ["zeta.milk", "Alpha.milk", "beta.MILK", "notes.txt"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn load_menu_lists_folders_then_presets() {
+        let d = sample_dir("list");
+        let e = list_dir(&d);
+        assert_eq!(
+            e,
+            vec![
+                Entry::Parent,
+                Entry::Dir("A dir".into()),
+                Entry::Dir("b dir".into()),
+                Entry::File(d.join("Alpha.milk")),
+                Entry::File(d.join("beta.MILK")),
+                Entry::File(d.join("zeta.milk")),
+            ]
+        );
+        // the cursor starts on the running preset, else the first preset
+        assert_eq!(LoadMenu::open(&d, Some(&d.join("zeta.milk"))).cursor, 5);
+        assert_eq!(LoadMenu::open(&d, None).cursor, 3);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn load_menu_seek_and_step() {
+        let d = sample_dir("seek");
+        let mut m = LoadMenu::open(&d, None);
+        // folders are skipped: `b` finds beta.MILK, not "b dir"
+        m.seek('B');
+        assert_eq!(m.cursor, 4);
+        m.seek('a');
+        assert_eq!(m.cursor, 3);
+        m.seek('q'); // no match: stays
+        assert_eq!(m.cursor, 3);
+        m.step(-10);
+        assert_eq!(m.cursor, 0);
+        m.step(10);
+        assert_eq!(m.cursor, 5);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
