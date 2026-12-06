@@ -424,9 +424,13 @@ impl Emitter {
                 };
                 Ok((format!("{c}[{ic}]"), et))
             }
-            Expr::Assign(..) | Expr::IncDec(..) => {
-                err("assignment inside an expression is not supported")
+            // `lerp(a, tmp = b, t)`: hoist the assignment and use the stored value. SM2/SM3
+            // HLSL evaluates both sides of `&&`/`||`/`?:`, so hoisting keeps its semantics.
+            Expr::Assign(op, l, r) => {
+                let (lc, lt) = self.assign(op, l, r)?;
+                Ok((self.fresh_inline(&lc), lt))
             }
+            Expr::IncDec(..) => err("assignment inside an expression is not supported"),
             Expr::Comma(v) => {
                 // Only the last value matters; earlier ones must be side-effect free here.
                 self.expr(v.last().unwrap())
@@ -810,6 +814,21 @@ impl Emitter {
                     );
                 }
                 return self.sample(&args[0], (cc, ct), dim, None);
+            }
+            // HLSL `modf(x, out ip)` returns the fraction and writes the whole part to `ip`;
+            // WGSL's `modf(x)` returns both in a struct.
+            "modf" if !self.sigs.contains_key(name) => {
+                let [x, ip] = args else {
+                    return err("'modf' takes 2 argument(s)");
+                };
+                let (xc, xt) = self.expr(x)?;
+                let ft = match &xt {
+                    Ty::Scalar(_) | Ty::Vec(..) => xt.with_kind(Scalar::Float),
+                    _ => return err("bad argument to 'modf'"),
+                };
+                let m = self.fresh_inline(&format!("modf({})", self.conv(&xc, &xt, &ft)?));
+                self.store("=", ip, &format!("{m}.whole"), &ft)?;
+                return Ok((format!("{m}.fract"), ft));
             }
             _ => {}
         }
@@ -1286,6 +1305,12 @@ impl Emitter {
             Expr::Assign(op2, l2, r2) => self.assign(op2, l2, r2)?,
             _ => self.expr(rhs)?,
         };
+        self.store(op, lhs, &rc, &rt)
+    }
+
+    /// Writes an already-translated value `rc: rt` to `lhs` with `op` (`=`, `+=`, ...).
+    fn store(&mut self, op: &str, lhs: &Expr, rc: &str, rt: &Ty) -> R<(String, Ty)> {
+        let (rc, rt) = (rc.to_owned(), rt.clone());
         let (lc, lt, multi) = self.lvalue(lhs)?;
         let rhs_t = lt.clone();
         let rv = if let (Ty::Scalar(_), Ty::Vec(k, n)) = (&rt, &rhs_t) {
