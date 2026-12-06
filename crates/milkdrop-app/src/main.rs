@@ -11,16 +11,22 @@ mod overlay;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use audio::{Capture, DeviceEntry, Ring, Source};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 
 use overlay::{Corner, Overlay};
 use winit::window::{Fullscreen, Window, WindowId};
+
+// Windows defaults for GetDoubleClickTime / SM_CXDOUBLECLK, which the original got through
+// CS_DBLCLKS (pluginshell.cpp:443). Asking the OS would need unsafe Win32 calls.
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
+const DOUBLE_CLICK_DIST: f64 = 4.0; // physical pixels, each axis
 
 const USAGE: &str = "\
 usage: milkdrop [OPTIONS] [PRESET_DIR | PRESET.milk]
@@ -45,6 +51,7 @@ keys:
   z x c v b          media: previous, play, pause, stop, next (Windows)
   d                  choose the audio source (up/down, enter, esc)
   f / alt+enter      toggle fullscreen          esc / q         quit
+  double-click       toggle fullscreen
 ";
 
 struct Options {
@@ -249,6 +256,7 @@ fn save_settings(ui: &UiFlags, audio: Option<&Source>) {
 const HELP: &[(&str, &str)] = &[
     ("ESC", "exit help/fullscreen, quit"),
     ("ALT+ENTER / F", "toggle fullscreen"),
+    ("DOUBLE-CLICK", "toggle fullscreen"),
     ("D", "choose audio source"),
     ("", ""),
     ("PRESET BROWSING:", ""),
@@ -305,6 +313,10 @@ struct App {
     /// The source saved in `ui.ini` (not changed by `--device`, `--input` or a fallback).
     saved_audio: Option<Source>,
     device_menu: Option<DeviceMenu>,
+    /// Last cursor position in the window, for double-click detection.
+    mouse_pos: PhysicalPosition<f64>,
+    /// Time and position of the last left press that may start a double-click.
+    last_click: Option<(Instant, PhysicalPosition<f64>)>,
     last_frame: Instant,
     rng: u64,
     left: Vec<f32>,
@@ -858,6 +870,28 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
+            WindowEvent::CursorMoved { position, .. } => self.mouse_pos = position,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                // WM_LBUTTONDBLCLK: double-click toggles fullscreen (pluginshell.cpp:2768)
+                let now = Instant::now();
+                let p = self.mouse_pos;
+                let double = self.last_click.is_some_and(|(t, q)| {
+                    now - t <= DOUBLE_CLICK_TIME
+                        && (p.x - q.x).abs() <= DOUBLE_CLICK_DIST
+                        && (p.y - q.y).abs() <= DOUBLE_CLICK_DIST
+                });
+                if double {
+                    // A third click starts a new pair rather than toggling back.
+                    self.last_click = None;
+                    self.toggle_fullscreen();
+                } else {
+                    self.last_click = Some((now, p));
+                }
+            }
             _ => {}
         }
     }
@@ -977,6 +1011,8 @@ fn main() {
         capture,
         saved_audio,
         device_menu: None,
+        mouse_pos: PhysicalPosition::new(0.0, 0.0),
+        last_click: None,
         last_frame: Instant::now(),
         rng: seed,
         left: Vec::with_capacity(576),

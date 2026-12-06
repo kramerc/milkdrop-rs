@@ -38,7 +38,7 @@ Textures are looked up in a `textures/` directory next to the preset directory, 
 | `l` / Scroll Lock | lock the current preset |
 | F2 / F3 / F4 / F5 | song title / song time (cycles position, position / length, off) / preset name / FPS |
 | `z` `x` `c` `v` `b` | media player: previous, play, pause, stop, next (Windows) |
-| `f` / F11 / Alt+Enter | fullscreen |
+| `f` / F11 / Alt+Enter / double-click | fullscreen |
 | Esc | close help, leave fullscreen, quit |
 | `q` | quit |
 
