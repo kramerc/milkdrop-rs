@@ -945,7 +945,9 @@ impl Engine {
             rp.draw(0..n, 0..1);
         }
 
-        // 3. blur passes from the freshly warped frame
+        // 3. blur passes. BlurPasses reads m_lpVS[0], the warp's *input* (last frame's final
+        // image), not the warp output: the warp shader then sees a blur two frames older than
+        // sampler_main, which sharpening presets depend on.
         let max_blur = [
             Some(&cur.warp),
             Some(&cur.comp),
@@ -1028,7 +1030,7 @@ impl Engine {
                 gpu.queue
                     .write_buffer(&gpu.blur_ubufs[i], 0, bytemuck::cast_slice(&data));
                 let src_view = if i == 0 {
-                    &gpu.canvas[1].view
+                    &gpu.canvas[0].view
                 } else {
                     &gpu.blur[i - 1].view
                 };
