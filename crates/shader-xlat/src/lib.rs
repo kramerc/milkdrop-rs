@@ -442,4 +442,31 @@ mod tests {
         );
         assert!(t.wgsl.contains(".whole") && t.wgsl.contains(".fract"));
     }
+
+    #[test]
+    fn d3d9_abs_intrinsics() {
+        // "It's a start": pow() of `tex*4 - blur*3`, which goes negative; "foggy notion":
+        // sqrt() of a negative. SM2/SM3 take |x| there instead of producing NaN.
+        let t = translate_valid(
+            "shader_body
+{
+            ret = pow(ret*4 - 3, float3(0.5, 0.5, 0.7));
+            ret.x = sqrt(uv.y - .2) + rsqrt(-uv.x) + log(-rad) + log2(-ret.y) + log10(-ret.z);
+}",
+        );
+        for f in [
+            "pow(abs(",
+            "sqrt(abs(",
+            "inverseSqrt(abs(",
+            "log(abs(",
+            "log2(abs(",
+        ] {
+            assert!(
+                t.wgsl.contains(f),
+                "{f} missing in
+{}",
+                t.wgsl
+            );
+        }
+    }
 }
