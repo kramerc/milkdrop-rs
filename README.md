@@ -83,5 +83,12 @@ cargo test --workspace
 cargo run -p milkdrop --example render -- out/ 180 path/to/preset.milk   # headless PNG
 ```
 
+Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org/). PRs are
+squash-merged, and the PR title (checked in CI) becomes the commit message. Releases are
+managed by [release-please](https://github.com/googleapis/release-please):
+- It keeps a `chore: release X.Y.Z` PR open with the version bump and
+  [`CHANGELOG.md`](CHANGELOG.md).
+- Merging that PR tags `vX.Y.Z`, publishes the GitHub release and attaches the binaries.
+
 Corpus tests (ignored by default) read presets from `MILKDROP_CORPUS`, a directory of `.milk`
 files. Presets and textures are not committed to this repo.

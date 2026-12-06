@@ -1,0 +1,41 @@
+name: PR title
+# PRs are squash-merged with the PR title as the commit subject, so the title must be a
+# Conventional Commit: release-please builds the changelog and version bump from it.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  # Dispatched by release-please.yml on its release PRs (whose titles are always
+  # "chore: release X.Y.Z"), so this required check reports there too.
+  workflow_dispatch:
+
+permissions:
+  pull-requests: read
+
+jobs:
+  conventional:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.event_name != 'pull_request'
+        run: echo "Release PR from release-please; title is conventional by construction."
+      - if: github.event_name == 'pull_request'
+        uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            refactor
+            docs
+            test
+            build
+            ci
+            style
+            chore
+            revert
+          requireScope: false
+          subjectPattern: ^(?![A-Z]).+$
+          subjectPatternError: |
+            The subject "{subject}" should start with a lowercase letter, e.g.
+            "feat(app): add text overlays".
