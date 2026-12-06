@@ -111,7 +111,7 @@ look at the PNGs, or run the app.
 - Work on a branch and open a PR against `main`. `main` is protected: no direct pushes of
   rewritten history, no force pushes.
 - **Conventional Commits.** PRs are squash-merged and the **PR title becomes the commit
-  subject**, so the title must be a Conventional Commit. CI checks it.
+  subject** (see the merge rules below), so the title must be a Conventional Commit. CI checks it.
   - Format: `type(scope): subject`, with a lowercase subject.
   - Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `style`, `chore`,
     `revert`.
@@ -131,5 +131,28 @@ look at the PNGs, or run the app.
 - One focused change per PR. Describe what changed and how you tested it (commands run, presets
   rendered, platforms tried).
 - **Don't merge PRs** (including the release PR) unless the maintainer asks.
+- **Write the squash commit yourself when you merge.** The repo uses GitHub's default squash
+  message:
+  - The subject is the PR title if the PR has several commits, otherwise that commit's own
+    subject.
+  - The body is the list of branch commit messages.
+  That is rarely a good commit. For every PR except Dependabot's, write a proper commit
+  message and pass it explicitly:
+
+  ```sh
+  gh pr merge <N> --squash --subject "<PR title> (#<N>)" --body-file <msg.txt> --match-head-commit <sha>
+  ```
+
+  - **Subject:** the PR title (already a Conventional Commit) plus ` (#<N>)`.
+  - **Body:** plain text wrapped at 72 columns. Say what changed and why, in a few sentences
+    or `-` bullets, for someone reading `git log` later.
+  - Leave out markdown headings and tables, test logs, checklists, links to CI runs and PR
+    template boilerplate.
+  - End with footers, one per line: `BREAKING CHANGE: …`, `Refs: #…`, and any
+    `Co-authored-by:` (or other attribution) trailers.
+  - Don't copy a `BEGIN_COMMIT_OVERRIDE` block into the commit. release-please reads it from
+    the PR description.
+  - **Dependabot PRs:** merge with GitHub's default squash message, without `--subject` or
+    `--body-file`, so its generated title, body and metadata stay as written.
 - Keep history clean: no fixup/revert churn on a PR branch, and only force-push your own PR
   branch.

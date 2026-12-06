@@ -84,7 +84,7 @@ cargo run -p milkdrop --example render -- out/ 180 path/to/preset.milk   # headl
 ```
 
 Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org/). PRs are
-squash-merged, and the PR title (checked in CI) becomes the commit message. Releases are
+squash-merged, and the PR title (checked in CI) becomes the commit subject. Releases are
 managed by [release-please](https://github.com/googleapis/release-please):
 - It keeps a `chore: release X.Y.Z` PR open with the version bump and
   [`CHANGELOG.md`](CHANGELOG.md).
