@@ -40,8 +40,10 @@ Other paths:
   publishes the GitHub release, with notes from `CHANGELOG.md`.
 - `.github/workflows/pr-title.yml` checks that PR titles are Conventional Commits.
 - `.github/dependabot.yml` opens weekly `build(deps)`/`ci(deps)` PRs for crates and actions.
-  They are squash-merged like any other PR. CodeQL runs through GitHub's default setup (a repo
-  setting, no workflow file).
+  They are squash-merged like any other PR.
+- `.github/workflows/codeql.yml` runs CodeQL (Rust and Actions) on pushes to main, weekly, and
+  on demand. It skips PRs because the Rust analysis is slow. To scan a branch, run
+  `gh workflow run codeql.yml --ref <branch>`.
 
 ## Commands
 
