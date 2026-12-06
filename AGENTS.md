@@ -36,8 +36,8 @@ Inside `milkdrop`:
 Other paths:
 - `assets/fonts/` holds the bundled Arimo font (SIL OFL).
 - `.github/workflows/ci.yml` runs fmt, clippy and tests on Windows, Linux and macOS.
-- `.github/workflows/release-please.yml` manages release PRs, tags and GitHub releases.
-- `.github/workflows/release.yml` builds and attaches the binaries for a release.
+- `.github/workflows/release.yml` runs on a `vX.Y.Z` tag. It builds the binaries and
+  publishes the GitHub release, with notes from `CHANGELOG.md`.
 - `.github/workflows/pr-title.yml` checks that PR titles are Conventional Commits.
 
 ## Commands
@@ -119,15 +119,23 @@ look at the PNGs, or run the app.
     `engine`, `app`.
   - Mark breaking changes with `!` (`feat(app)!: …`) or a `BREAKING CHANGE:` footer.
   - Write branch commits the same way.
-- **Changelog entries.** `feat`, `fix`, `perf` and `revert` appear in `CHANGELOG.md`. Write
-  their titles for users.
-  - To give a PR several entries, or to reword its entry, put a `BEGIN_COMMIT_OVERRIDE` …
-    `END_COMMIT_OVERRIDE` block of conventional messages in the PR description.
-- **Releases are automated by release-please.**
-  - It keeps a `chore: release X.Y.Z` PR open with the version bump and `CHANGELOG.md`.
-  - Merging that PR tags `vX.Y.Z`, publishes the GitHub release and attaches the binaries.
-  - Never edit `CHANGELOG.md`, `version.txt`, `.release-please-manifest.json` or the
-    workspace version by hand, and never push tags yourself.
+- **Changelog.** `feat`, `fix` and `perf` commits are what end up in `CHANGELOG.md`, so write
+  their PR titles for users.
+- **Releases** (only when the maintainer asks):
+  1. Branch from `main` and pick the version. Before 1.0, a `feat` or breaking change bumps the
+     minor version; fixes only bump the patch version.
+  2. Set `version` under `[workspace.package]` in the root `Cargo.toml`, then run
+     `cargo update --workspace`, which updates only the workspace crates in `Cargo.lock`.
+  3. Add the section at the top of `CHANGELOG.md`:
+     - heading: `## [X.Y.Z](https://github.com/kramerc/milkdrop-rs/compare/vPREV...vX.Y.Z) (YYYY-MM-DD)`;
+     - `### Features`, `### Bug Fixes` and `### Performance` lists built from
+       `git log vPREV..main --format=%s`. Reword entries for users and drop noise.
+  4. Open the PR as `chore(release): X.Y.Z` and get it merged.
+  5. Tag the merge commit and push the tag:
+     `git tag -a vX.Y.Z -m "milkdrop-rs vX.Y.Z" <sha> && git push origin vX.Y.Z`.
+     The Release workflow fails if the tag doesn't match the workspace version or the changelog
+     has no section for it.
+  - Never edit a released version's changelog section or move or delete a pushed tag.
 - One focused change per PR. Describe what changed and how you tested it (commands run, presets
   rendered, platforms tried).
 - **Don't merge PRs** (including the release PR) unless the maintainer asks.
@@ -152,8 +160,6 @@ look at the PNGs, or run the app.
     template boilerplate.
   - End with footers, one per line: `BREAKING CHANGE: …`, `Refs: #…`, and any
     `Co-authored-by:` (or other attribution) trailers.
-  - Don't copy a `BEGIN_COMMIT_OVERRIDE` block into the commit. release-please reads it from
-    the PR description.
   - **Dependabot PRs:** merge with GitHub's default squash message, without `--body-file`,
     so its generated title, body and metadata stay as written.
 - Keep history clean: no fixup/revert churn on a PR branch, and only force-push your own PR
