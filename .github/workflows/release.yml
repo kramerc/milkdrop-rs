@@ -1,24 +1,51 @@
-name: Release binaries
-# Builds the `milkdrop` binary for each platform and attaches the archives to the GitHub
-# release for a tag. Called by release-please.yml after a release is published; can also be
-# run by hand to rebuild the assets of an existing release.
+name: Release
+# Pushing a vX.Y.Z tag publishes a GitHub release: the tag must match the workspace version,
+# the notes are that version's section of CHANGELOG.md, and the binaries for each platform
+# are attached. Run it by hand to rebuild the assets of an existing tag.
 on:
-  workflow_call:
-    inputs:
-      tag:
-        type: string
-        required: true
+  push:
+    tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to (re)build assets for, e.g. v0.2.0"
+        description: "Existing tag to (re)release, e.g. v0.2.0"
         required: true
 
 permissions:
   contents: write
 
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check version and extract release notes
+        run: |
+          version="${TAG#v}"
+          cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$cargo_version" != "$version" ]; then
+            echo "::error::tag $TAG does not match workspace version $cargo_version"; exit 1
+          fi
+          # the section from "## [X.Y.Z]" up to the next "## [" heading
+          awk -v v="$version" '
+            /^## \[/ { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+            found' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for $version"; exit 1
+          fi
+          cat notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+
   build:
+    needs: notes
     strategy:
       fail-fast: false
       matrix:
@@ -36,12 +63,10 @@ jobs:
             target: x86_64-apple-darwin
             archive: tar.gz
     runs-on: ${{ matrix.os }}
-    env:
-      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
@@ -71,20 +96,24 @@ jobs:
           name: ${{ matrix.target }}
           path: dist/*.${{ matrix.archive }}
 
-  upload:
+  publish:
     needs: build
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - name: Attach to release
+      - name: Publish release
         run: |
-          cd dist && sha256sum * > SHA256SUMS.txt
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber *
+          mv dist/notes.md notes.md
+          cd dist && sha256sum * > SHA256SUMS.txt && cd ..
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "milkdrop-rs $TAG" --notes-file notes.md dist/*
+          fi
