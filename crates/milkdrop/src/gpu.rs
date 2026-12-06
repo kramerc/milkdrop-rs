@@ -150,7 +150,15 @@ fn noise_data(rng: &mut Rng, size: usize, depth: usize, zoom: usize) -> Vec<u8> 
     let range = if zoom > 1 { 216 } else { 256 };
     let mut px = vec![[0u8; 4]; size * size * depth];
     for p in px.iter_mut() {
-        *p = std::array::from_fn(|_| ((rng.next_u32() % range) + range / 2).min(255) as u8);
+        // Each channel is `rand % RANGE + RANGE/2` (up to 383), shifted into an A8R8G8B8 DWORD
+        // and OR'd: values >= 256 wrap within their byte and carry a bit into the next channel's
+        // LSB (A's carry falls off). Don't clamp; that skews noise_lq to [128, 255] and its
+        // `tex*2-1` to mostly positive, washing feedback presets out to white.
+        let mut ch = || (rng.next_u32() % range) + range / 2;
+        let (a, r, g, b) = (ch(), ch(), ch(), ch());
+        let dw = (a << 24) | (r << 16) | (g << 8) | b;
+        let [b, g, r, a] = dw.to_le_bytes();
+        *p = [r, g, b, a];
     }
     if zoom > 1 {
         let idx = |x: usize, y: usize, z: usize| (z * size + y) * size + x;
@@ -1001,5 +1009,19 @@ impl UniformValues {
         }
         debug_assert_eq!(out.len() * 4, UNIFORMS_SIZE);
         bytemuck::cast_slice(&out).to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsmoothed_noise_covers_full_byte_range() {
+        // AddNoiseTex with RANGE 256 wraps each byte, so texels are ~uniform in [0, 255].
+        let data = noise_data(&mut Rng::new(1), 256, 1, 1);
+        let mean = data.iter().map(|&b| b as f64).sum::<f64>() / data.len() as f64;
+        assert!((mean - 127.5).abs() < 2.0, "mean {mean}");
+        assert!(data.iter().filter(|&&b| b < 128).count() > data.len() / 3);
     }
 }
