@@ -1,0 +1,17 @@
+[package]
+name = "shader-xlat"
+description = "Translate MilkDrop 2 preset HLSL (SM2/SM3) to WGSL"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+naga = { version = "*", features = ["wgsl-in"] }
+preset = { path = "../preset" }
