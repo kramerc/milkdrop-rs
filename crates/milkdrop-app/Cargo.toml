@@ -19,6 +19,11 @@ cpal = "0.18"
 pollster = "1"
 log = "0.4"
 env_logger = "0.11"
+ab_glyph = "0.2"
+bytemuck = "1.25.2"
 
 [lints]
 workspace = true
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101", features = ["Media_Control", "Foundation"] }

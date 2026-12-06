@@ -52,7 +52,7 @@ jobs:
           name="milkdrop-${TAG}-${{ matrix.target }}"
           mkdir -p "dist/$name"
           exe=milkdrop; [ "$RUNNER_OS" = Windows ] && exe=milkdrop.exe
-          cp "target/${{ matrix.target }}/release/$exe" README.md LICENSE-NULLSOFT "dist/$name/"
+          cp "target/${{ matrix.target }}/release/$exe" README.md LICENSE-NULLSOFT assets/fonts/OFL-Arimo.txt "dist/$name/"
           cd dist
           if [ "${{ matrix.archive }}" = zip ]; then
             7z a "$name.zip" "$name" > /dev/null
