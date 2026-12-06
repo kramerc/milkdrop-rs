@@ -1,8 +1,9 @@
 # Changelog
 
-All notable changes to this project are documented here. Entries are generated from
-[Conventional Commits](https://www.conventionalcommits.org/) by
-[release-please](https://github.com/googleapis/release-please).
+All notable changes to this project are documented here. Each release's section is written
+in its release PR from the `feat`, `fix` and `perf`
+[Conventional Commits](https://www.conventionalcommits.org/) since the previous release, and
+becomes that GitHub release's notes.
 
 ## [0.1.0](https://github.com/kramerc/milkdrop-rs/releases/tag/v0.1.0) (2026-12-05)
 

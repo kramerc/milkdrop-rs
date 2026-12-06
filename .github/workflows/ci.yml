@@ -3,9 +3,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # release-please.yml dispatches this on release PRs: PRs opened with GITHUB_TOKEN don't
-  # trigger workflows, and the required checks must report on the PR's head commit.
-  workflow_dispatch:
 
 jobs:
   test:
