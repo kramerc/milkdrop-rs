@@ -4,9 +4,9 @@ Instructions for coding agents (Codex, Claude Code, and others) working in this 
 
 ## Project
 
-`milkdrop-rs` is a Rust port of the MilkDrop 2 music visualizer (Nullsoft, 2013 source
-release). It is a standalone, cross-platform app on `wgpu` that aims to render existing `.milk`
-presets **faithfully**, warp/composite pixel shaders included.
+`milkdrop-rs` is a Rust port of the MilkDrop 2 music visualizer, from the MilkDrop 2.25c
+source release (Nullsoft, 15 May 2013). It is a standalone, cross-platform app on `wgpu` that
+aims to render existing `.milk` presets **faithfully**, warp/composite pixel shaders included.
 
 The original C++ source is the reference for behavior. It is not part of this repo; in the
 maintainer's checkout it lives next to it (`../vis_milk2`, `../ns-eel2`). When porting or

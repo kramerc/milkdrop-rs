@@ -1,10 +1,11 @@
 # milkdrop-rs
 
-A Rust port of [MilkDrop 2](https://en.wikipedia.org/wiki/MilkDrop), the music visualizer by
+A Rust port of [MilkDrop 2](https://www.geisswerks.com/milkdrop/), the music visualizer by
 Ryan Geiss / Nullsoft. This is a standalone, cross-platform app (Windows/Linux/macOS) built on
 `wgpu`. It runs the existing `.milk` preset library, warp/composite pixel shaders included.
 
-This is **altered source** derived from the Nullsoft MilkDrop 2 and NS-EEL2 releases. See
+This is **altered source** derived from the Nullsoft MilkDrop 2.25c source release (15 May 2013,
+[geisswerks.com/milkdrop](https://www.geisswerks.com/milkdrop/)), including its NS-EEL2 library. See
 [`LICENSE-NULLSOFT`](LICENSE-NULLSOFT) for the original notices. The bundled
 Arimo font is under the SIL Open Font License ([`assets/fonts/OFL-Arimo.txt`](assets/fonts/OFL-Arimo.txt)).
 

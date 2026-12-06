@@ -1,5 +1,7 @@
-This project is a Rust port (altered source) of Nullsoft MilkDrop 2 and
-the NS-EEL2 expression library. The original notices are reproduced below.
+This project is a Rust port (altered source) of Nullsoft MilkDrop 2.25c
+(source released 15 May 2013, https://www.geisswerks.com/milkdrop/) and the
+NS-EEL2 expression library bundled with it. The original notices are
+reproduced below.
 
 The port's own code is Copyright (c) 2026 Kramer Campbell and the milkdrop-rs
 contributors, and is distributed under the same terms: the BSD license below for
