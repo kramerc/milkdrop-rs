@@ -3,10 +3,21 @@
 version = 4
 
 [[package]]
+name = "audio-analysis"
+version = "0.1.0"
+
+[[package]]
 name = "eel"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "preset"
+version = "0.1.0"
+dependencies = [
+ "eel",
 ]
 
 [[package]]
