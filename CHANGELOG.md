@@ -5,6 +5,15 @@ in its release PR from the `feat`, `fix` and `perf`
 [Conventional Commits](https://www.conventionalcommits.org/) since the previous release, and
 becomes that GitHub release's notes.
 
+## [0.2.0](https://github.com/kramerc/milkdrop-rs/compare/v0.1.0...v0.2.0) (2026-12-06)
+
+### Features
+
+* **app:** MilkDrop-style text overlays: help (F1), song title (F2), song time (F3), preset name (F4), FPS (F5) and notifications, with the choices saved in `ui.ini`
+* **app:** on Windows, show the song title, position and length from the system media session, and control playback with Z/X/C/V/B
+* **app:** show `[locked]` in the window title while the preset is locked (Scroll Lock)
+* **app:** choose which audio device drives the visuals: press D for a device menu, or use `--list-devices` and `--device`; the choice is saved and capture falls back to the default device if it disappears
+
 ## [0.1.0](https://github.com/kramerc/milkdrop-rs/releases/tag/v0.1.0) (2026-12-05)
 
 Initial release.

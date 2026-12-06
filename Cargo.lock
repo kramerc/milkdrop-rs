@@ -194,7 +194,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio-analysis"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "autocfg"
@@ -536,7 +536,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "eel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "milkdrop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audio-analysis",
  "bytemuck",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "milkdrop-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "audio-analysis",
@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "preset"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eel",
 ]
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "shader-xlat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "naga",
  "preset",
