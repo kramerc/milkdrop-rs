@@ -567,6 +567,26 @@ impl Emitter {
                         .collect();
                     Ok((format!("mat{r}x{c}<f32>({})", cols.join(", ")), at.clone()))
                 }
+                // HLSL broadcasts a scalar to every element (`m - 0.1`, `1 - m`); WGSL only
+                // allows that per row vector.
+                (Ty::Mat(r, c), Ty::Scalar(k)) | (Ty::Scalar(k), Ty::Mat(r, c))
+                    if matches!(op, "+" | "-" | "*" | "/" | "%") =>
+                {
+                    let mat_left = matches!(at, Ty::Mat(..));
+                    let (m, s) = if mat_left { (&ac, &bc) } else { (&bc, &ac) };
+                    let s = scalar_conv(s, *k, Scalar::Float);
+                    let rows: Vec<String> = (0..*r)
+                        .map(|i| {
+                            if mat_left {
+                                format!("(({m})[{i}] {op} {s})")
+                            } else {
+                                format!("({s} {op} ({m})[{i}])")
+                            }
+                        })
+                        .collect();
+                    let ty = if mat_left { at.clone() } else { bt.clone() };
+                    Ok((format!("mat{r}x{c}<f32>({})", rows.join(", ")), ty))
+                }
                 _ => err(format!("unsupported matrix operation '{op}'")),
             };
         }
