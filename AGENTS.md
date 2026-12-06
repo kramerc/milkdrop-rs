@@ -136,14 +136,16 @@ look at the PNGs, or run the app.
   - The subject is the PR title if the PR has several commits, otherwise that commit's own
     subject.
   - The body is the list of branch commit messages.
-  That is rarely a good commit. For every PR except Dependabot's, write a proper commit
-  message and pass it explicitly:
+  Keep the default subject, but for every PR except Dependabot's, write the commit body
+  yourself and pass it explicitly:
 
   ```sh
-  gh pr merge <N> --squash --subject "<PR title> (#<N>)" --body-file <msg.txt> --match-head-commit <sha>
+  gh pr merge <N> --squash --body-file <msg.txt> --match-head-commit <sha>
   ```
 
-  - **Subject:** the PR title (already a Conventional Commit) plus ` (#<N>)`.
+  - **Subject:** don't pass `--subject`; GitHub's default applies and appends ` (#<N>)`.
+    For a single-commit PR that is the commit's own subject, so make sure it is the same
+    Conventional Commit as the PR title.
   - **Body:** plain text wrapped at 72 columns. Say what changed and why, in a few sentences
     or `-` bullets, for someone reading `git log` later.
   - Leave out markdown headings and tables, test logs, checklists, links to CI runs and PR
@@ -152,7 +154,7 @@ look at the PNGs, or run the app.
     `Co-authored-by:` (or other attribution) trailers.
   - Don't copy a `BEGIN_COMMIT_OVERRIDE` block into the commit. release-please reads it from
     the PR description.
-  - **Dependabot PRs:** merge with GitHub's default squash message, without `--subject` or
-    `--body-file`, so its generated title, body and metadata stay as written.
+  - **Dependabot PRs:** merge with GitHub's default squash message, without `--body-file`,
+    so its generated title, body and metadata stay as written.
 - Keep history clean: no fixup/revert churn on a PR branch, and only force-push your own PR
   branch.
