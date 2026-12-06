@@ -1,0 +1,25 @@
+[package]
+name = "milkdrop"
+description = "MilkDrop 2 visualizer engine on wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+eel = { path = "../eel" }
+preset = { path = "../preset" }
+audio-analysis = { path = "../audio-analysis" }
+shader-xlat = { path = "../shader-xlat" }
+wgpu = "31"
+naga = { version = "31", features = ["wgsl-in"] }
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "tga", "dds"] }
+log = "0.4"
+
+[dev-dependencies]
+pollster = "1"
+env_logger = "0.11"
+
+[lints]
+workspace = true

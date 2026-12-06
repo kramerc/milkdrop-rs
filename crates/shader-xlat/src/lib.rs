@@ -51,6 +51,10 @@ pub const UNIFORM_VEC4S: &[&str] = &[
     "_qf",
     "_qg",
     "_qh",
+    // engine-private, used by the built-in shaders for presets without pixel shaders
+    "_mdA",
+    "_mdB",
+    "_mdC",
 ];
 
 /// `float4x3` uniforms (WGSL `mat4x3<f32>`, 64 bytes each), after the vec4s.
@@ -217,6 +221,34 @@ pub const DEFAULT_WARP: &str =
 /// Default composite shader body.
 pub const DEFAULT_COMP: &str = "shader_body\n{\n    ret = tex2D(sampler_main, uv).xyz;\n}\n";
 
+/// Warp shader for presets without a warp shader (MilkDrop's fixed-function warp):
+/// `_mdA.x` = decay, `_mdA.y` = wrap (0/1).
+pub const BUILTIN_WARP: &str = "shader_body
+{
+    float3 c = tex2D(sampler_fc_main, uv).xyz;
+    float3 w = tex2D(sampler_fw_main, uv).xyz;
+    ret = (_mdA.y > 0.5 ? w : c) * _mdA.x;
+}
+";
+
+/// Composite shader for presets without a comp shader (MilkDrop's fixed-function composite):
+/// `_mdA.zw` = echo zoom, echo alpha; `_mdB` = hue-shader amount, gamma, echo flip x/y;
+/// `_mdC` = brighten, darken, solarize, invert flags.
+pub const BUILTIN_COMP: &str = "shader_body
+{
+    float3 shade = lerp(float3(1,1,1), hue_shader, _mdB.x);
+    float2 uv_echo = (uv - 0.5) / _mdA.z * _mdB.zw + 0.5;
+    float3 c = tex2D(sampler_main, uv).xyz;
+    if (_mdA.w > 0.001)
+        c = lerp(c, tex2D(sampler_main, uv_echo).xyz, _mdA.w);
+    ret = saturate(c * shade * _mdB.y);
+    if (_mdC.x > 0.5) ret = 1 - (1 - ret) * (1 - ret);
+    if (_mdC.y > 0.5) ret = ret * ret;
+    if (_mdC.z > 0.5) ret = 2 * ret * (1 - ret);
+    if (_mdC.w > 0.5) ret = 1 - ret;
+}
+";
+
 /// Assemble the full HLSL text for a preset shader, as `LoadShaderFromMemory` does.
 pub fn assemble(kind: ShaderKind, preset_text: &str) -> Result<String, Error> {
     let mut body = pp::strip_comments(preset_text);
@@ -359,6 +391,8 @@ mod tests {
         for (k, s) in [
             (ShaderKind::Warp, DEFAULT_WARP),
             (ShaderKind::Comp, DEFAULT_COMP),
+            (ShaderKind::Warp, BUILTIN_WARP),
+            (ShaderKind::Comp, BUILTIN_COMP),
         ] {
             let t = translate(k, s).unwrap_or_else(|e| panic!("{e}"));
             assert!(t.wgsl.contains("fn fs_main"));

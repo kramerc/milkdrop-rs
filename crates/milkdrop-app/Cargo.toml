@@ -1,0 +1,24 @@
+[package]
+name = "milkdrop-app"
+description = "Standalone MilkDrop 2 visualizer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "milkdrop"
+path = "src/main.rs"
+
+[dependencies]
+milkdrop = { path = "../milkdrop" }
+audio-analysis = { path = "../audio-analysis" }
+wgpu = "31"
+winit = "0.30"
+cpal = "0.18"
+pollster = "1"
+log = "0.4"
+env_logger = "0.11"
+
+[lints]
+workspace = true
