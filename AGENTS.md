@@ -36,7 +36,9 @@ Inside `milkdrop`:
 Other paths:
 - `assets/fonts/` holds the bundled Arimo font (SIL OFL).
 - `.github/workflows/ci.yml` runs fmt, clippy and tests on Windows, Linux and macOS.
-- `.github/workflows/release.yml` builds release archives when a `v*` tag is pushed.
+- `.github/workflows/release-please.yml` manages release PRs, tags and GitHub releases.
+- `.github/workflows/release.yml` builds and attaches the binaries for a release.
+- `.github/workflows/pr-title.yml` checks that PR titles are Conventional Commits.
 
 ## Commands
 
