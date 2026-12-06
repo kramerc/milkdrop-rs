@@ -5,6 +5,14 @@ in its release PR from the `feat`, `fix` and `perf`
 [Conventional Commits](https://www.conventionalcommits.org/) since the previous release, and
 becomes that GitHub release's notes.
 
+## [0.3.1](https://github.com/kramerc/milkdrop-rs/compare/v0.3.0...v0.3.1) (2026-12-06)
+
+### Bug Fixes
+
+* **engine:** generate the built-in noise textures like the original, which fixes noise-driven presets such as Geiss - Artifact 6d rendering a solid white screen
+* **shader-xlat:** support arithmetic between a matrix and a number in preset shaders (fixes ORB - Planetary Alignment falling back to the default warp shader)
+* **shader-xlat:** support `modf` and assignments used as values in preset shaders (fixes the mandelbox explorer presets and Cope - The Neverending Explosion of Red Liquid Fire); every shader in the test corpus now translates
+
 ## [0.3.0](https://github.com/kramerc/milkdrop-rs/compare/v0.2.0...v0.3.0) (2026-12-06)
 
 ### Features
