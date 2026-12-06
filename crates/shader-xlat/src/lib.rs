@@ -399,4 +399,25 @@ mod tests {
             assert_eq!(t.textures[0].name, "main");
         }
     }
+
+    #[test]
+    fn matrix_scalar_arithmetic() {
+        // ORB - Planetary Alignment: `rot = rot - rad*0.01;` on a float2x2.
+        let src = "shader_body\n{\n\
+            float2x2 rot = { cos(q9), sin(q9), -sin(q9), cos(q9) };\n\
+            rot = rot - rad*0.01;\n\
+            rot = 1 - rot;\n\
+            rot = rot + 2;\n\
+            float3x2 m = 0.5 / float3x2(1,2,3,4,5,6);\n\
+            ret = float3(mul(uv - 0.5, rot), m[2].y);\n}";
+        let t = translate(ShaderKind::Warp, src).unwrap_or_else(|e| panic!("{e}"));
+        let module = naga::front::wgsl::parse_str(&t.wgsl)
+            .unwrap_or_else(|e| panic!("{}\n{}", e.emit_to_string(&t.wgsl), t.wgsl));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{e:?}\n{}", t.wgsl));
+    }
 }
