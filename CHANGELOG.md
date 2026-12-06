@@ -5,6 +5,13 @@ in its release PR from the `feat`, `fix` and `perf`
 [Conventional Commits](https://www.conventionalcommits.org/) since the previous release, and
 becomes that GitHub release's notes.
 
+## [0.3.0](https://github.com/kramerc/milkdrop-rs/compare/v0.2.0...v0.3.0) (2026-12-06)
+
+### Features
+
+* **app:** double-click the window to toggle fullscreen
+* **app:** press L to browse the preset folder and load a specific preset (Enter cuts, Space blends); entering a subfolder makes it the playlist and saves it to `ui.ini`. The extra lock key moves from L to Y; Scroll Lock still locks
+
 ## [0.2.0](https://github.com/kramerc/milkdrop-rs/compare/v0.1.0...v0.2.0) (2026-12-06)
 
 ### Features
