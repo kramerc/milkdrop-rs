@@ -239,6 +239,10 @@ pub struct Gpu {
     pub rng: Rng,
 }
 
+// Shapes, waves, borders and motion vectors go through D3D9's fixed-function pipeline in
+// the original, whose projection is `D3DXMatrixOrthoLH(2, -2, 0, 1)` (PrepareFor2DDrawing,
+// support.cpp): it negates y, so y = -1 is the top of the canvas. Texture coordinates are
+// not affected.
 const SIMPLE_WGSL: &str = r#"
 struct VIn { @location(0) pos: vec2<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32> }
 struct VOut { @builtin(position) p: vec4<f32>, @location(0) color: vec4<f32>, @location(1) uv: vec2<f32> }
@@ -246,7 +250,7 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) color: vec4<f32>, @l
 @group(0) @binding(1) var s: sampler;
 @vertex fn vs(v: VIn) -> VOut {
     var o: VOut;
-    o.p = vec4<f32>(v.pos, 0.0, 1.0);
+    o.p = vec4<f32>(v.pos.x, -v.pos.y, 0.0, 1.0);
     o.color = v.color;
     o.uv = v.uv;
     return o;
