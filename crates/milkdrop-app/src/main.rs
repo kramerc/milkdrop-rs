@@ -1,18 +1,19 @@
 //! `milkdrop`: a standalone MilkDrop 2 visualizer.
 //!
-//! Captures system audio (loopback of the default output device where the platform allows,
-//! otherwise the default input), renders presets from a directory with the `milkdrop` engine,
-//! and switches presets on a timer or by keyboard.
+//! Captures system audio (by default a loopback of the default output device where the platform
+//! allows, otherwise the default input; any device can be chosen with `D` or `--device`),
+//! renders presets from a directory with the `milkdrop` engine, and switches presets on a timer
+//! or by keyboard.
 
+mod audio;
 mod media;
 mod overlay;
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use audio::{Capture, DeviceEntry, Ring, Source};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -27,6 +28,8 @@ usage: milkdrop [OPTIONS] [PRESET_DIR | PRESET.milk]
 options:
   --textures DIR     extra directory searched for preset textures (repeatable)
   --input            capture the default input device instead of output loopback
+  --device NAME|ID   capture this device (a name, or an id from --list-devices)
+  --list-devices     list the audio devices that can be captured, then exit
   --sequential       play presets in order instead of shuffling
   --duration SECS    seconds between automatic preset changes (default 16)
   --blend SECS       blend time between presets (default 2.7)
@@ -40,6 +43,7 @@ keys:
   l / scroll lock    lock / unlock current preset
   F2 / F3 / F4 / F5  song title / song time / preset name / fps
   z x c v b          media: previous, play, pause, stop, next (Windows)
+  d                  choose the audio source (up/down, enter, esc)
   f / alt+enter      toggle fullscreen          esc / q         quit
 ";
 
@@ -47,6 +51,8 @@ struct Options {
     path: Option<PathBuf>,
     textures: Vec<PathBuf>,
     use_input: bool,
+    device: Option<String>,
+    list_devices: bool,
     shuffle: bool,
     duration: Option<f32>,
     blend: Option<f32>,
@@ -58,6 +64,8 @@ fn parse_args() -> Options {
         path: None,
         textures: Vec::new(),
         use_input: false,
+        device: None,
+        list_devices: false,
         shuffle: true,
         duration: None,
         blend: None,
@@ -77,6 +85,14 @@ fn parse_args() -> Options {
                 std::process::exit(0);
             }
             "--input" => o.use_input = true,
+            "--list-devices" => o.list_devices = true,
+            "--device" => match args.next() {
+                Some(d) => o.device = Some(d),
+                None => {
+                    eprintln!("--device needs a name or id\n\n{USAGE}");
+                    std::process::exit(2);
+                }
+            },
             "--sequential" => o.shuffle = false,
             "--hard-cuts" => o.hard_cuts = true,
             "--duration" => o.duration = Some(num("--duration")),
@@ -139,93 +155,6 @@ fn scan_presets(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Stereo samples shared between the audio thread and the renderer.
-type Ring = Arc<Mutex<VecDeque<[f32; 2]>>>;
-const RING_LEN: usize = 4096;
-
-fn push_frames<T: cpal::Sample>(ring: &Ring, data: &[T], channels: usize)
-where
-    f32: cpal::FromSample<T>,
-{
-    let Ok(mut r) = ring.lock() else { return };
-    for frame in data.chunks(channels.max(1)) {
-        let l: f32 = frame[0].to_sample();
-        let rr: f32 = if channels > 1 {
-            frame[1].to_sample()
-        } else {
-            l
-        };
-        r.push_back([l, rr]);
-    }
-    while r.len() > RING_LEN {
-        r.pop_front();
-    }
-}
-
-fn start_audio(ring: Ring, use_input: bool) -> Option<cpal::Stream> {
-    let host = cpal::default_host();
-    // On Windows (WASAPI) an output device can be opened as an input stream: loopback capture.
-    let loopback = !use_input && cfg!(target_os = "windows");
-    let (device, config) = if loopback {
-        let d = host.default_output_device()?;
-        let c = d.default_output_config().ok()?;
-        (d, c)
-    } else {
-        let d = host.default_input_device()?;
-        let c = d.default_input_config().ok()?;
-        (d, c)
-    };
-    let channels = config.channels() as usize;
-    let format = config.sample_format();
-    let cfg = config.config();
-    log::info!(
-        "audio: {} {:?}, {} ch, {:?}",
-        if loopback { "loopback of" } else { "input" },
-        device
-            .description()
-            .map(|d| d.to_string())
-            .unwrap_or_default(),
-        channels,
-        format
-    );
-    let err = |e: cpal::Error| log::warn!("audio stream: {e}");
-    macro_rules! build {
-        ($t:ty) => {{
-            let ring = ring.clone();
-            device.build_input_stream::<$t, _, _>(
-                cfg,
-                move |d: &[$t], _| push_frames(&ring, d, channels),
-                err,
-                None,
-            )
-        }};
-    }
-    let stream = match format {
-        cpal::SampleFormat::F32 => build!(f32),
-        cpal::SampleFormat::I16 => build!(i16),
-        cpal::SampleFormat::U16 => build!(u16),
-        cpal::SampleFormat::I32 => build!(i32),
-        cpal::SampleFormat::F64 => build!(f64),
-        other => {
-            log::error!("unsupported sample format {other:?}");
-            return None;
-        }
-    };
-    match stream {
-        Ok(s) => {
-            if let Err(e) = s.play() {
-                log::error!("could not start audio: {e}");
-                return None;
-            }
-            Some(s)
-        }
-        Err(e) => {
-            log::error!("could not open audio stream: {e}");
-            None
-        }
-    }
-}
-
 /// Which overlays are shown (persisted between runs, like milk2.ini's `bShow*`).
 #[derive(Clone, Copy, Debug, Default)]
 struct UiFlags {
@@ -250,44 +179,68 @@ fn config_file() -> Option<PathBuf> {
     base.map(|b| b.join("milkdrop-rs").join("ui.ini"))
 }
 
-impl UiFlags {
-    fn load() -> Self {
-        let mut f = UiFlags::default();
-        let Some(text) = config_file().and_then(|p| std::fs::read_to_string(p).ok()) else {
-            return f;
+/// Parse `ui.ini`: the overlay flags and the saved audio source.
+fn parse_settings(text: &str) -> (UiFlags, Option<Source>) {
+    let mut f = UiFlags::default();
+    let mut audio = None;
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
         };
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            let v: u8 = v.trim().parse().unwrap_or(0);
-            match k.trim() {
-                "bShowSongTitle" => f.song_title = v != 0,
-                "nShowSongTime" => f.song_time = v.min(2),
-                "bShowPresetInfo" => f.preset_name = v != 0,
-                "bShowFPS" => f.fps = v != 0,
-                _ => {}
-            }
+        let k = k.trim();
+        if k == "sAudioSource" {
+            audio = Source::from_ini(v);
+            continue;
         }
-        f
+        let v: u8 = v.trim().parse().unwrap_or(0);
+        match k {
+            "bShowSongTitle" => f.song_title = v != 0,
+            "nShowSongTime" => f.song_time = v.min(2),
+            "bShowPresetInfo" => f.preset_name = v != 0,
+            "bShowFPS" => f.fps = v != 0,
+            _ => {}
+        }
     }
+    (f, audio)
+}
 
-    fn save(&self) {
-        let Some(path) = config_file() else { return };
-        let text = format!(
-            "bShowSongTitle={}\nnShowSongTime={}\nbShowPresetInfo={}\nbShowFPS={}\n",
-            u8::from(self.song_title),
-            self.song_time,
-            u8::from(self.preset_name),
-            u8::from(self.fps)
-        );
-        let ok = path
-            .parent()
-            .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
-            && std::fs::write(&path, text).is_ok();
-        if !ok {
-            log::debug!("could not save {}", path.display());
-        }
+fn format_settings(ui: &UiFlags, audio: Option<&Source>) -> String {
+    let mut text = format!(
+        "bShowSongTitle={}
+nShowSongTime={}
+bShowPresetInfo={}
+bShowFPS={}
+",
+        u8::from(ui.song_title),
+        ui.song_time,
+        u8::from(ui.preset_name),
+        u8::from(ui.fps)
+    );
+    if let Some(a) = audio {
+        text.push_str(&format!(
+            "sAudioSource={}
+",
+            a.to_ini()
+        ));
+    }
+    text
+}
+
+fn load_settings() -> (UiFlags, Option<Source>) {
+    config_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| parse_settings(&t))
+        .unwrap_or_default()
+}
+
+fn save_settings(ui: &UiFlags, audio: Option<&Source>) {
+    let Some(path) = config_file() else { return };
+    let ok = path
+        .parent()
+        .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+        && std::fs::write(&path, format_settings(ui, audio)).is_ok();
+    if !ok {
+        log::debug!("could not save {}", path.display());
     }
 }
 
@@ -296,6 +249,7 @@ impl UiFlags {
 const HELP: &[(&str, &str)] = &[
     ("ESC", "exit help/fullscreen, quit"),
     ("ALT+ENTER / F", "toggle fullscreen"),
+    ("D", "choose audio source"),
     ("", ""),
     ("PRESET BROWSING:", ""),
     ("  SPACE / N", "soft cut to next preset"),
@@ -328,6 +282,12 @@ struct Gfx {
     overlay: Overlay,
 }
 
+/// The audio source menu (`D`): every capturable device, with a cursor.
+struct DeviceMenu {
+    entries: Vec<DeviceEntry>,
+    cursor: usize,
+}
+
 struct App {
     opts: Options,
     presets: Vec<PathBuf>,
@@ -341,7 +301,10 @@ struct App {
     media: media::Media,
     gfx: Option<Gfx>,
     ring: Ring,
-    _stream: Option<cpal::Stream>,
+    capture: Option<Capture>,
+    /// The source saved in `ui.ini` (not changed by `--device`, `--input` or a fallback).
+    saved_audio: Option<Source>,
+    device_menu: Option<DeviceMenu>,
     last_frame: Instant,
     rng: u64,
     left: Vec<f32>,
@@ -527,6 +490,7 @@ impl App {
     }
 
     fn render(&mut self) {
+        self.check_audio_lost();
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;
@@ -559,7 +523,14 @@ impl App {
         };
         let view = frame.texture.create_view(&Default::default());
         let req = gfx.engine.render(&self.left, &self.right, dt, &view);
-        Self::draw_overlays(gfx, &self.ui, &mut self.notices, &self.media);
+        Self::draw_overlays(
+            gfx,
+            &self.ui,
+            &mut self.notices,
+            &self.media,
+            self.device_menu.as_ref(),
+            self.capture.as_ref().map(|c| &c.source),
+        );
         gfx.overlay.render(
             &gfx.device,
             &gfx.queue,
@@ -582,6 +553,8 @@ impl App {
         ui: &UiFlags,
         notices: &mut Vec<(String, Instant)>,
         media: &media::Media,
+        menu: Option<&DeviceMenu>,
+        active: Option<&Source>,
     ) {
         let o = &mut gfx.overlay;
         // upper right: preset name, fps, then notifications
@@ -626,8 +599,46 @@ impl App {
                 o.text(Corner::LowerLeft, DECORATIVE_SIZE, WHITE, &np.title);
             }
         }
-        // upper left: help
-        if ui.help {
+        // upper left: audio source menu or help
+        if let Some(m) = menu {
+            o.text(
+                Corner::UpperLeft,
+                HELP_SIZE,
+                WHITE,
+                "AUDIO SOURCE  (Up/Down, Enter, Esc)",
+            );
+            if m.entries.is_empty() {
+                o.gap(Corner::UpperLeft, HELP_SIZE);
+                o.text(
+                    Corner::UpperLeft,
+                    HELP_SIZE,
+                    WHITE,
+                    "no audio devices found",
+                );
+            }
+            let mut group = None;
+            for (i, e) in m.entries.iter().enumerate() {
+                let output = e.source.is_output();
+                if group != Some(output) {
+                    group = Some(output);
+                    o.gap(Corner::UpperLeft, HELP_SIZE);
+                    let heading = if output {
+                        "OUTPUTS (loopback)"
+                    } else {
+                        "INPUTS"
+                    };
+                    o.text(Corner::UpperLeft, HELP_SIZE, WHITE, heading);
+                }
+                let cursor = if i == m.cursor { ">" } else { "" };
+                let on = if active == Some(&e.source) { "*" } else { "" };
+                o.columns(
+                    Corner::UpperLeft,
+                    HELP_SIZE,
+                    WHITE,
+                    &[(0.5, cursor), (1.5, on), (2.5, &e.label)],
+                );
+            }
+        } else if ui.help {
             for (k, d) in HELP {
                 if k.is_empty() && d.is_empty() {
                     o.gap(Corner::UpperLeft, HELP_SIZE);
@@ -644,6 +655,82 @@ impl App {
         let msg = msg.into();
         self.notices.retain(|(m, _)| *m != msg);
         self.notices.push((msg, Instant::now()));
+    }
+
+    fn toggle_device_menu(&mut self) {
+        if self.device_menu.take().is_some() {
+            return;
+        }
+        let entries = audio::list_devices();
+        let active = self.capture.as_ref().map(|c| &c.source);
+        let cursor = entries
+            .iter()
+            .position(|e| Some(&e.source) == active)
+            .unwrap_or(0);
+        self.ui.help = false;
+        self.device_menu = Some(DeviceMenu { entries, cursor });
+    }
+
+    /// Keys for the open audio menu. Returns false for keys it leaves to the normal handler.
+    fn menu_key(&mut self, key: &Key) -> bool {
+        let Some(menu) = self.device_menu.as_mut() else {
+            return false;
+        };
+        let n = menu.entries.len().max(1);
+        match key {
+            Key::Named(NamedKey::ArrowUp) => menu.cursor = (menu.cursor + n - 1) % n,
+            Key::Named(NamedKey::ArrowDown) => menu.cursor = (menu.cursor + 1) % n,
+            Key::Named(NamedKey::Enter) if !self.alt => {
+                let entry = menu.entries.get(menu.cursor).cloned();
+                self.device_menu = None;
+                if let Some(e) = entry {
+                    self.switch_audio(&e);
+                }
+            }
+            Key::Named(NamedKey::Escape) => self.device_menu = None,
+            Key::Character(c) if c.eq_ignore_ascii_case("d") => self.device_menu = None,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Capture from `entry` and remember it; keeps the current capture if it can't be opened.
+    fn switch_audio(&mut self, entry: &DeviceEntry) {
+        match Capture::open(&self.ring, &entry.source) {
+            Ok(c) => {
+                self.capture = Some(c);
+                self.saved_audio = Some(entry.source.clone());
+                save_settings(&self.ui, self.saved_audio.as_ref());
+                self.notify(format!("audio: {}", entry.label));
+            }
+            Err(e) => {
+                log::warn!("audio: {}: {e}", entry.label);
+                self.notify(format!("could not open {}: {e}", entry.label));
+            }
+        }
+    }
+
+    /// If the capture device went away, fall back to the default of the same direction.
+    fn check_audio_lost(&mut self) {
+        let Some(fallback) = self
+            .capture
+            .as_ref()
+            .filter(|c| c.lost())
+            .map(|c| c.source.fallback())
+        else {
+            return;
+        };
+        self.capture = None;
+        match Capture::open(&self.ring, &fallback) {
+            Ok(c) => {
+                self.notify(format!("audio device lost; using {}", c.label));
+                self.capture = Some(c);
+            }
+            Err(e) => {
+                log::warn!("audio: {e}");
+                self.notify("audio device lost");
+            }
+        }
     }
 
     fn media_key(&mut self, c: media::Command) {
@@ -712,7 +799,8 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .is_some_and(|g| g.window.fullscreen().is_some());
                 let ui_before = self.ui;
-                match logical_key {
+                match &logical_key {
+                    _ if self.menu_key(&logical_key) => {}
                     Key::Named(NamedKey::Escape) => {
                         if self.ui.help {
                             self.ui.help = false;
@@ -726,7 +814,12 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Backspace) => self.prev(blend),
                     Key::Named(NamedKey::Enter) if self.alt => self.toggle_fullscreen(),
                     Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
-                    Key::Named(NamedKey::F1) => self.ui.help = !self.ui.help,
+                    Key::Named(NamedKey::F1) => {
+                        self.ui.help = !self.ui.help;
+                        if self.ui.help {
+                            self.device_menu = None;
+                        }
+                    }
                     Key::Named(NamedKey::F2) => self.ui.song_title = !self.ui.song_title,
                     Key::Named(NamedKey::F3) => self.ui.song_time = (self.ui.song_time + 1) % 3,
                     Key::Named(NamedKey::F4) => self.ui.preset_name = !self.ui.preset_name,
@@ -752,6 +845,7 @@ impl ApplicationHandler for App {
                         "c" => self.media_key(media::Command::Pause),
                         "v" => self.media_key(media::Command::Stop),
                         "b" => self.media_key(media::Command::Next),
+                        "d" => self.toggle_device_menu(),
                         _ => {}
                     },
                     _ => {}
@@ -760,7 +854,7 @@ impl ApplicationHandler for App {
                 if (a.song_title, a.song_time, a.preset_name, a.fps)
                     != (b.song_title, b.song_time, b.preset_name, b.fps)
                 {
-                    self.ui.save();
+                    save_settings(&self.ui, self.saved_audio.as_ref());
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.alt = m.state().alt_key(),
@@ -775,6 +869,12 @@ impl ApplicationHandler for App {
     }
 }
 
+fn print_devices(devices: &[DeviceEntry]) {
+    for d in devices {
+        println!("{:<40} {}", d.label, d.source.to_ini());
+    }
+}
+
 fn main() {
     env_logger::Builder::from_env(
         env_logger::Env::default()
@@ -782,6 +882,16 @@ fn main() {
     )
     .init();
     let opts = parse_args();
+    // Only enumerate devices when needed: some hosts are slow to list them.
+    let devices = if opts.list_devices || opts.device.is_some() {
+        audio::list_devices()
+    } else {
+        Vec::new()
+    };
+    if opts.list_devices {
+        print_devices(&devices);
+        return;
+    }
 
     let mut presets = Vec::new();
     match &opts.path {
@@ -803,9 +913,45 @@ fn main() {
     }
     log::info!("{} presets", presets.len());
 
-    let ring: Ring = Arc::new(Mutex::new(VecDeque::with_capacity(RING_LEN + 1024)));
-    let stream = start_audio(ring.clone(), opts.use_input);
-    if stream.is_none() {
+    let (ui, saved_audio) = load_settings();
+    let mut notices = Vec::new();
+    // --device, then --input, then the saved choice, then the platform default.
+    let source = match &opts.device {
+        Some(q) => match audio::find_device(&devices, q) {
+            Some(d) => d.source.clone(),
+            None => {
+                eprintln!("no audio device matches {q:?}; available:\n");
+                print_devices(&devices);
+                std::process::exit(1);
+            }
+        },
+        None if opts.use_input => Source::DefaultInput,
+        None => saved_audio.clone().unwrap_or_else(Source::platform_default),
+    };
+    let ring = audio::new_ring();
+    let capture = match Capture::open(&ring, &source) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            log::warn!("audio: {}: {e}", source.to_ini());
+            let fallback = Source::platform_default();
+            if source == fallback {
+                None
+            } else {
+                // Keep the saved choice: the device may just be unplugged for now.
+                let c = Capture::open(&ring, &fallback)
+                    .inspect_err(|e| log::warn!("audio: {e}"))
+                    .ok();
+                if let Some(c) = &c {
+                    notices.push((
+                        format!("audio device unavailable; using {}", c.label),
+                        Instant::now(),
+                    ));
+                }
+                c
+            }
+        }
+    };
+    if capture.is_none() {
         log::warn!("no audio capture; visuals will run without sound");
     }
 
@@ -823,12 +969,14 @@ fn main() {
         shuffle,
         locked: false,
         alt: false,
-        ui: UiFlags::load(),
-        notices: Vec::new(),
+        ui,
+        notices,
         media: media::Media::start(),
         gfx: None,
         ring,
-        _stream: stream,
+        capture,
+        saved_audio,
+        device_menu: None,
         last_frame: Instant::now(),
         rng: seed,
         left: Vec::with_capacity(576),
@@ -837,4 +985,31 @@ fn main() {
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut app).expect("event loop failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip() {
+        let ui = UiFlags {
+            song_title: true,
+            song_time: 2,
+            fps: true,
+            ..Default::default()
+        };
+        let audio = Source::Input("wasapi:{mic}".into());
+        let (u, a) = parse_settings(&format_settings(&ui, Some(&audio)));
+        assert_eq!(
+            (u.song_title, u.song_time, u.preset_name, u.fps),
+            (true, 2, false, true)
+        );
+        assert_eq!(a, Some(audio));
+        // files written before the audio key still load
+        let (u, a) = parse_settings("bShowPresetInfo=1\nnShowSongTime=7\n");
+        assert!(u.preset_name);
+        assert_eq!(u.song_time, 2);
+        assert_eq!(a, None);
+    }
 }
