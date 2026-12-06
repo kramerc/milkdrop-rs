@@ -364,8 +364,8 @@ impl App {
         match milkdrop::Preset::load(path) {
             Ok(p) => {
                 log::info!("preset: {}", path.display());
-                gfx.window.set_title(&format!("MilkDrop - {}", p.name));
                 gfx.engine.load_preset(p, path.parent(), blend);
+                self.update_title();
                 true
             }
             Err(e) => {
@@ -419,6 +419,15 @@ impl App {
         } else {
             "preset unlocked"
         });
+        self.update_title();
+    }
+
+    /// "MilkDrop - <preset>", with " [locked]" while the preset is locked.
+    fn update_title(&self) {
+        let Some(g) = &self.gfx else { return };
+        let name = g.engine.preset_name().unwrap_or_default();
+        let lock = if self.locked { " [locked]" } else { "" };
+        g.window.set_title(&format!("MilkDrop - {name}{lock}"));
     }
 
     fn blend_time(&self) -> f32 {
