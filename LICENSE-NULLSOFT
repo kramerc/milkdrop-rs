@@ -1,6 +1,11 @@
 This project is a Rust port (altered source) of Nullsoft MilkDrop 2 and
 the NS-EEL2 expression library. The original notices are reproduced below.
 
+The port's own code is Copyright (c) 2026 Kramer Campbell and the milkdrop-rs
+contributors, and is distributed under the same terms: the BSD license below for
+code ported from MilkDrop 2, and the zlib-style licenses below for code ported
+from the VMS shell and NS-EEL2.
+
 ==============================================================================
 MilkDrop 2 (vis_milk2) -- BSD license
 ==============================================================================
