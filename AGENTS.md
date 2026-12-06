@@ -104,12 +104,30 @@ look at the PNGs, or run the app.
 - New bundled assets must have a compatible license, with the license file committed next to
   them and added to the release archive (see `release.yml`).
 
-## Git and PRs
+## Git, PRs and releases
 
-- Work on a branch and open a PR against `main`; don't push to `main` directly.
+- Work on a branch and open a PR against `main`. `main` is protected: no direct pushes of
+  rewritten history, no force pushes.
+- **Conventional Commits.** PRs are squash-merged and the **PR title becomes the commit
+  subject**, so the title must be a Conventional Commit. CI checks it.
+  - Format: `type(scope): subject`, with a lowercase subject.
+  - Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `style`, `chore`,
+    `revert`.
+  - Scope is optional. Use the crate or area: `eel`, `preset`, `audio`, `shader-xlat`,
+    `engine`, `app`.
+  - Mark breaking changes with `!` (`feat(app)!: …`) or a `BREAKING CHANGE:` footer.
+  - Write branch commits the same way.
+- **Changelog entries.** `feat`, `fix`, `perf` and `revert` appear in `CHANGELOG.md`. Write
+  their titles for users.
+  - To give a PR several entries, or to reword its entry, put a `BEGIN_COMMIT_OVERRIDE` …
+    `END_COMMIT_OVERRIDE` block of conventional messages in the PR description.
+- **Releases are automated by release-please.**
+  - It keeps a `chore: release X.Y.Z` PR open with the version bump and `CHANGELOG.md`.
+  - Merging that PR tags `vX.Y.Z`, publishes the GitHub release and attaches the binaries.
+  - Never edit `CHANGELOG.md`, `version.txt`, `.release-please-manifest.json` or the
+    workspace version by hand, and never push tags yourself.
 - One focused change per PR. Describe what changed and how you tested it (commands run, presets
   rendered, platforms tried).
-- **Don't merge PRs or push release tags** unless the maintainer asks. Releases are cut by
-  pushing a `vX.Y.Z` tag, which runs `release.yml`.
-- Keep history clean: no fixup/revert churn on a PR branch. Squash or rebase before review if
-  needed, and only force-push your own PR branch.
+- **Don't merge PRs** (including the release PR) unless the maintainer asks.
+- Keep history clean: no fixup/revert churn on a PR branch, and only force-push your own PR
+  branch.
