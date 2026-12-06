@@ -5,6 +5,14 @@ in its release PR from the `feat`, `fix` and `perf`
 [Conventional Commits](https://www.conventionalcommits.org/) since the previous release, and
 becomes that GitHub release's notes.
 
+## [0.3.2](https://github.com/kramerc/milkdrop-rs/compare/v0.3.1...v0.3.2) (2026-12-06)
+
+### Bug Fixes
+
+* **engine:** draw custom shapes, waves and motion vectors the right way up; they were vertically flipped against the rest of the frame (fixes Geiss - Game of Life 3, among others)
+* **engine:** blur the previous frame before the warp, as the original does, which restores presets that sharpen against the blur such as Aderrasi - Storm of the Eye (Thunder) and Goody - Sonic Infection
+* **shader-xlat:** make `pow`, `sqrt`, `rsqrt` and `log` use the absolute value of their input like D3D9 instead of producing NaN (fixes martin - foggy notion)
+
 ## [0.3.1](https://github.com/kramerc/milkdrop-rs/compare/v0.3.0...v0.3.1) (2026-12-06)
 
 ### Bug Fixes
