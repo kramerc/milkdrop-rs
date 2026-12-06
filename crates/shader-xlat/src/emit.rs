@@ -914,10 +914,6 @@ impl Emitter {
             ("tanh", "tanh"),
             ("exp", "exp"),
             ("exp2", "exp2"),
-            ("log", "log"),
-            ("log2", "log2"),
-            ("sqrt", "sqrt"),
-            ("rsqrt", "inverseSqrt"),
             ("floor", "floor"),
             ("ceil", "ceil"),
             ("round", "round"),
@@ -937,10 +933,25 @@ impl Emitter {
             return map1(self, f, &vals);
         }
         match name {
-            "log10" => {
+            // SM2/SM3 `log`, `rsq` and `pow` act on |x|, and fxc builds `sqrt` from `rsq`+`rcp`,
+            // so a negative argument gives a number in MilkDrop where WGSL gives NaN. Presets
+            // rely on it (e.g. pow() of a sharpened, partly negative color).
+            "log" | "log2" | "log10" | "sqrt" | "rsqrt" => {
                 need(1)?;
-                let (c, t) = map1(self, "log", &vals)?;
-                Ok((format!("({c} * 0.4342944819032518)"), t))
+                let (c, t) = &vals[0];
+                let ft = float_of(t)?;
+                let a = format!("abs({})", self.conv(c, t, &ft)?);
+                let code = match name {
+                    "log10" => format!("(log({a}) * 0.4342944819032518)"),
+                    "rsqrt" => format!("inverseSqrt({a})"),
+                    f => format!("{f}({a})"),
+                };
+                Ok((code, ft))
+            }
+            "pow" => {
+                need(2)?;
+                let (cs, t) = unified(self, &vals)?;
+                Ok((format!("pow(abs({}), {})", cs[0], cs[1]), t))
             }
             "normalize" => {
                 need(1)?;
@@ -960,7 +971,7 @@ impl Emitter {
                     Ty::Scalar(Scalar::Float),
                 ))
             }
-            "pow" | "min" | "max" | "step" | "atan2" | "reflect" => {
+            "min" | "max" | "step" | "atan2" | "reflect" => {
                 need(2)?;
                 let (cs, t) = unified(self, &vals)?;
                 Ok((format!("{name}({}, {})", cs[0], cs[1]), t))
