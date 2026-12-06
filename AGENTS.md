@@ -39,6 +39,9 @@ Other paths:
 - `.github/workflows/release.yml` runs on a `vX.Y.Z` tag. It builds the binaries and
   publishes the GitHub release, with notes from `CHANGELOG.md`.
 - `.github/workflows/pr-title.yml` checks that PR titles are Conventional Commits.
+- `.github/dependabot.yml` opens weekly `build(deps)`/`ci(deps)` PRs for crates and actions.
+  They are squash-merged like any other PR. CodeQL runs through GitHub's default setup (a repo
+  setting, no workflow file).
 
 ## Commands
 

@@ -1,0 +1,27 @@
+# Titles must pass the PR-title check (pr-title.yml), hence the Conventional prefixes:
+# "build(deps): bump ..." for crates, "ci(deps): bump ..." for actions.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    # Minor and patch bumps share one PR; majors (e.g. wgpu, winit) come one by one.
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
